@@ -71,6 +71,13 @@ function apiHarness(activeView) {
   const result = await pending;
   assert.equal(result.summary.weeklyTotal,999,'Track keeps the primary read fast and unchanged');
   assert.equal(messages.length,1,'Track must not add a Calendar request');
+  const switched = w.SpendApi.call('getAppState',['2030-01-03','THB']);
+  await turn();
+  assert.equal(messages.length,2);
+  w.document.body.dataset.activeView = 'budget';
+  reply({type:'lexi-spend-result',id:messages[1].id,ok:true,result:appState()});
+  await switched;
+  assert.equal(messages.length,2,'switching to Budget during a Track read adds no reconciliation RPC');
   w.close();
 }
 
@@ -167,16 +174,16 @@ function apiHarness(activeView) {
   let refreshes = 0;
   w.document.getElementById('refreshAppButton').addEventListener('click', () => refreshes++);
   w.eval(releaseSource);
-  assert.equal(w.document.getElementById('settingsFrontendVersion').textContent,'v1.17');
+  assert.equal(w.document.getElementById('settingsFrontendVersion').textContent,'v1.18');
   w.document.querySelector('[data-view="budget"]').click();
   await new Promise(resolve => w.setTimeout(resolve,1));
-  assert.equal(refreshes,1,'opening Budget triggers its authoritative refresh');
+  assert.equal(refreshes,0,'opening Budget is cached-only');
   w.document.querySelector('[data-view="budget"]').click();
   await new Promise(resolve => w.setTimeout(resolve,1));
-  assert.equal(refreshes,1,'repeat Budget taps within five minutes do not launch duplicate full syncs');
+  assert.equal(refreshes,0,'repeat Budget taps remain cached-only');
   w.document.getElementById('refreshAppButton').click();
-  assert.equal(refreshes,2,'manual refresh remains available');
+  assert.equal(refreshes,1,'manual refresh remains available');
   w.close();
 }
 
-console.log('PASS Budget consistency: scoped refresh, budget-only weekly total, Shopping alias and v1.17 label.');
+console.log('PASS Budget consistency: scoped refresh, budget-only weekly total, Shopping alias and v1.18 label.');
