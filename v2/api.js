@@ -511,7 +511,23 @@
         rates[key] = { rate:Number(result.rate), effectiveDate:result.effectiveDate || day, source:result.source || '', fetchedAt:Date.now() };
         // Preserve dated reference rates for historical and offline previews.
         const keys = Object.keys(rates).sort((a,b) => b.slice(-10).localeCompare(a.slice(-10)));
-        keys.slice(90).forEach(old => delete rates[old]);
+        // Reserve the newest valid dated rate per currency before retaining
+        // the remaining recent history. Returning to a currency must not
+        // lose its only offline converter rate just because time passed.
+        const retained = new Set();
+        const currencies = new Set();
+        for (const savedKey of keys) {
+          const currency = savedKey.slice(0, -11);
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(savedKey.slice(-10)) ||
+              !validSavedRate(rates[savedKey]) || currencies.has(currency)) continue;
+          currencies.add(currency);
+          retained.add(savedKey);
+        }
+        for (const savedKey of keys) {
+          if (retained.size >= 90) break;
+          retained.add(savedKey);
+        }
+        keys.forEach(savedKey => { if (!retained.has(savedKey)) delete rates[savedKey]; });
         try { localStorage.setItem(FX_KEY, JSON.stringify(rates)); } catch (_) {}
         return rates[key];
       }).finally(() => rateRequests.delete(key));
