@@ -382,8 +382,8 @@
     };
   }
 
-  async function reconcileBudgetResult(functionName, result, options = {}, parameters = []) {
-    if (!budgetReconciliationActive() || !result?.summary || !['getAppState', 'logExpense', 'deleteExpense'].includes(functionName)) {
+  async function reconcileBudgetResult(functionName, result, options = {}, parameters = [], budgetActive = budgetReconciliationActive()) {
+    if (!budgetActive || !result?.summary || !['getAppState', 'logExpense', 'deleteExpense'].includes(functionName)) {
       return result;
     }
     const original = result.summary;
@@ -467,8 +467,11 @@
       return refreshCalendarMonth(month, options);
     }
 
+    // Capture request ownership before awaiting the backend. A later tab tap
+    // must not turn a Track read into a Budget reconciliation request.
+    const budgetActive = budgetReconciliationActive();
     const result = await callBackend(name, parameters, options);
-    return reconcileBudgetResult(name, result, options, parameters);
+    return reconcileBudgetResult(name, result, options, parameters, budgetActive);
   }
 
   function validSavedRate(value) {
@@ -557,11 +560,12 @@
   }
 
   async function connect(code, today) {
+    const budgetActive = budgetReconciliationActive();
     await saveCode(code);
     resetBridge();
     try {
       const result = await callBackend('getAppState', [today, '']);
-      return await reconcileBudgetResult('getAppState', result, {}, [today, '']);
+      return await reconcileBudgetResult('getAppState', result, {}, [today, ''], budgetActive);
     } catch (error) {
       await clearCode();
       throw error;
