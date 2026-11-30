@@ -1,0 +1,64 @@
+name: Read-only release publication verification
+on:
+  pull_request:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  published-readback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check exact published release and main workflow results
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: d62117abf06a843ed98b1a9fad4a5fba4422deee
+          PREVIOUS_SHA: 58ec6f7f1b6e49a91e947d499bdff700982bfc47
+          TESTED_SHA: 133768e390326e9c2af7781c4ff1dcb8489fc95b
+        run: |
+          node <<'NODE'
+          const cp = require('node:child_process');
+          const crypto = require('node:crypto');
+          const assert = require('node:assert/strict');
+          const { RELEASE_SHA, PREVIOUS_SHA, TESTED_SHA, GITHUB_REPOSITORY } = process.env;
+          const git = (...args) => cp.execFileSync('git', args, {encoding:'utf8'}).trim();
+          const tree = sha => git('rev-parse', sha+'^{tree}');
+          assert.equal(tree(RELEASE_SHA),tree(TESTED_SHA),'merged tree must equal tested tree');
+          console.log('PASS merged tree equals tested candidate');
+          const commits = git('rev-list', PREVIOUS_SHA+'..'+TESTED_SHA).split('\n').filter(Boolean).concat(RELEASE_SHA);
+          for (const sha of commits) {
+            const [author,committer] = git('show','-s','--format=%ae%n%ce',sha).split('\n');
+            assert(/@users\.noreply\.github\.com$/i.test(author), 'ordinary commit author must be noreply');
+            assert(/@users\.noreply\.github\.com$/i.test(committer)||committer==='noreply@github.com','committer must be noreply');
+          }
+          console.log('PASS commit privacy, '+commits.length+' commits');
+          const files=['version.json','v2/index.html','v2/api.js','v2/app.js','v2/release.js','v2/sw.js','v2/track.js','v2/styles.css','v2/theme.css','v2/track.css','v2/manifest.webmanifest'];
+          const hash=b=>crypto.createHash('sha256').update(b).digest('hex');
+          const expected=Object.fromEntries(files.map(f=>[f,hash(cp.execFileSync('git',['show',RELEASE_SHA+':'+f]))]));
+          (async()=>{
+            const root='https://'+GITHUB_REPOSITORY.split('/')[0]+'.github.io/'+GITHUB_REPOSITORY.split('/')[1]+'/';
+            for(let i=0;i<24;i++){
+              const runs=JSON.parse(cp.execFileSync('gh',['api','repos/'+GITHUB_REPOSITORY+'/actions/runs?head_sha='+RELEASE_SHA+'&per_page=100'],{encoding:'utf8'})).workflow_runs;
+              const main=runs.filter(r=>r.head_sha===RELEASE_SHA&&r.event!=='pull_request');
+              const status=main.map(r=>({name:r.name,id:r.id,event:r.event,status:r.status,conclusion:r.conclusion}));
+              console.log('MAIN WORKFLOWS '+JSON.stringify(status));
+              const required=['Spend regression checks','Staged Apps Script endpoint smoke','Spend clasp deployment'];
+              const complete=required.every(name=>main.some(r=>r.name===name&&r.status==='completed'&&r.conclusion==='success'));
+              const results=await Promise.all(files.map(async f=>{
+                try { const r=await fetch(root+f+'?release='+RELEASE_SHA,{cache:'no-store',signal:AbortSignal.timeout(10000)}); return [f,r.ok&&hash(Buffer.from(await r.arrayBuffer()))===expected[f]]; } catch { return [f,false]; }
+              }));
+              console.log('PUBLICATION '+JSON.stringify(results));
+              if(complete&&results.every(x=>x[1])){
+                console.log('PASS published file parity '+files.length+'/'+files.length+' and required main workflows');
+                return;
+              }
+              if(main.some(r=>required.includes(r.name)&&r.status==='completed'&&r.conclusion==='failure'))throw Error('Required main workflow failed');
+              await new Promise(resolve=>setTimeout(resolve,10000));
+            }
+            throw Error('Release verification did not converge within bounded attempts');
+          })().catch(e=>{console.error(e.message);process.exitCode=1});
+          NODE
