@@ -21,10 +21,11 @@ function fixture() {
       {name:'Category B',spent:0,limit:50}]} };
 }
 const windows=[];
-function harness({ realApi=false, savedPending=null, savedCurrency=null, savedCashCurrency=null, savedOutbox=null, savedDrafts=null }={}) {
+function harness({ realApi=false, savedPending=null, savedCurrency=null, savedCashCurrency=null, savedOutbox=null, savedDrafts=null, savedRates=null }={}) {
   const w = new Window({url:'https://example.test/lexi-spend/v2/',settings:{
     disableCSSFileLoading:true,disableJavaScriptFileLoading:true,disableIframePageLoading:true }});
   windows.push(w);
+  if(savedRates)w.localStorage.setItem('lexiSpendV2FxRatesV1',savedRates);
   if(savedDrafts)w.localStorage.setItem('lexiSpendV2FormDraftsV1',savedDrafts);
   if(savedOutbox)w.localStorage.setItem('lexiSpendV2OutboxV1',savedOutbox);
   if(savedCashCurrency)w.localStorage.setItem('lexiSpendV2CashCurrency',savedCashCurrency);
@@ -39,7 +40,8 @@ function harness({ realApi=false, savedPending=null, savedCurrency=null, savedCa
   const intervals=[];w.setInterval=fn=>{intervals.push(fn);return intervals.length;};
   const f=fixture();const calls=[];let handler=async name=>name==='getAppState'?clone(f):emptyMonth();
   w.SpendApi={hasCode:async()=>true,resetBridge(){calls.push(['reset']);},call:async(...args)=>{calls.push(args);return handler(...args);}};
-  if(realApi){w.eval(source('v2/api.js'));w.SpendApi={...w.SpendApi,warmRate:()=>{}};}
+  let realWarmRate;
+  if(realApi){w.eval(source('v2/api.js'));realWarmRate=w.SpendApi.warmRate;w.SpendApi={...w.SpendApi,warmRate:()=>{}};}
   const code=source('v2/app.js').replace('  init();',`  window.audit={state,init,bind,renderApp,configureControls,loadAppState,loadCalendarMonth,
     beginLedgerWrite,finishLedgerWrite,saveExpense,deleteExpense,saveCash,deleteCash,flushOutbox,readOutbox,
     applyCalendarExpenseSave,applyCalendarExpenseDelete,refreshLocalDates,localIsoDate,saveCalendarCache,refreshVisibleData,restoreCachedAppState,
@@ -49,7 +51,7 @@ function harness({ realApi=false, savedPending=null, savedCurrency=null, savedCa
   a.state.app=clone(f);a.state.cashCurrency='THB';a.state.calendarCursor=new w.Date(2030,0,1);
   a.state.autoDates={expense:'2030-01-15',cash:'2030-01-15'};
   $('expenseDate').value='2030-01-15';$('cashDate').value='2030-01-15';a.renderApp();
-  return {w,a,$,f,calls,intervals,setHandler:fn=>{handler=fn;},setNow:value=>{now=Date.parse(value);}};
+  return {w,a,$,f,calls,intervals,realWarmRate,setHandler:fn=>{handler=fn;},setNow:value=>{now=Date.parse(value);}};
 }
 let passed=0;
 async function check(name,fn){await fn();passed++;console.log(`PASS ${name}`);}
@@ -560,6 +562,61 @@ await check('deduped withdrawal refreshes canonical balances without applying a 
   assert.equal(a.state.app.cashWallets.THB.balance,2000);assert.equal(a.state.app.cashWallets.THB.calendarMonthFeesUsd,0);
   const canonical=clone(h.f);canonical.cashWallets.THB.balance=2100;
   read(canonical);await turn();assert.equal(a.state.app.cashWallets.THB.balance,2100);
+});
+await check('converter online seed, offline reload, zero typing RPCs and six-hour refresh gate',async()=>{
+  const h=harness({realApi:true}),{w,a,$}=h;
+  w.localStorage.setItem('lexiSpendPrivateApiCodeV1','fixture-code');
+  const messages=[],target={postMessage:message=>messages.push(message)};
+  const reply=data=>w.dispatchEvent(new w.MessageEvent('message',{origin:'https://script.googleusercontent.com',source:target,data}));
+  $('converterAmount').value='100';
+  const first=a.updateConverter();await turn();
+  reply({type:'lexi-spend-bridge-ready'});await turn();
+  assert.equal(messages.length,1);
+  assert.equal(messages[0].functionName,'previewUsd');
+  reply({type:'lexi-spend-result',id:messages[0].id,ok:true,result:{rate:0.03,effectiveDate:'2030-01-15'}});
+  await first;
+  assert.equal($('converterUsd').textContent,'≈ $3.00 (est.)');
+  const saved=w.localStorage.getItem('lexiSpendV2FxRatesV1');
+  assert.equal(JSON.parse(saved)['THB:2030-01-15'].rate,0.03);
+  for(const value of ['1','12','123']) {
+    $('converterAmount').value=value;a.scheduleConverter();
+    assert.equal($('converterUsd').textContent,`≈ $${(Number(value)*0.03).toFixed(2)} (est.)`);
+  }
+  assert.equal(messages.length,1,'online cached typing sends no RPC');
+  const offline=harness({realApi:true,savedRates:saved});
+  Object.defineProperty(offline.w.navigator,'onLine',{configurable:true,value:false});
+  offline.$('converterAmount').value='200';offline.a.scheduleConverter();
+  assert.equal(offline.$('converterUsd').textContent,'≈ $6.00 (est.)','offline reload paints synchronously');
+  offline.setNow('2030-01-16T12:00:00Z');offline.$('converterAmount').value='300';offline.a.scheduleConverter();
+  assert.equal(offline.$('converterUsd').textContent,'≈ $9.00 (est.)','offline next day uses dated prior rate');
+  await h.realWarmRate('THB','2030-01-15');assert.equal(messages.length,1);
+  h.setNow('2030-01-15T18:00:01Z');
+  const refresh=h.realWarmRate('THB','2030-01-15');
+  const same=h.realWarmRate('THB','2030-01-15');await turn();
+  assert.equal(messages.length,2);
+  $('converterAmount').value='400';a.scheduleConverter();
+  assert.equal($('converterUsd').textContent,'≈ $12.00 (est.)');
+  assert.equal(messages.length,2,'typing during background refresh sends no RPC');
+  reply({type:'lexi-spend-result',id:messages[1].id,ok:true,result:{rate:0.031,effectiveDate:'2030-01-15'}});
+  await refresh;await same;
+  $('converterAmount').value='500';a.scheduleConverter();assert.equal($('converterUsd').textContent,'≈ $15.50 (est.)');
+  await h.realWarmRate('THB','2030-01-15');assert.equal(messages.length,2);
+  console.log('RPC evidence: seed=1; cached online typing=0; offline reload=0; six-hour refresh=1; typing during refresh=0');
+});
+await check('Track Budget Cash tabs issue no RPC and hide another view’s in-flight read',async()=>{
+  const h=harness(),{w,a,$,f}=h;
+  a.bind();w.eval(source('v2/release.js'));await a.loadAppState(false);h.calls.length=0;
+  const tab=view=>w.document.querySelector(`.lexi-tab[data-view="${view}"]`).click();
+  tab('budget');tab('cash');tab('track');await turn();
+  assert.equal(h.calls.length,0,'tab switches are cached-only');
+  let finish;h.setHandler(()=>new Promise(resolve=>finish=resolve));
+  const read=a.loadAppState(false);await turn();assert.equal($('connectionBadge').textContent,'Syncing');
+  tab('budget');assert.equal($('connectionBadge').textContent,'Connected');
+  tab('cash');assert.equal($('connectionBadge').textContent,'Connected');
+  tab('track');assert.equal($('connectionBadge').textContent,'Syncing');
+  assert.equal(h.calls.length,1,'no added RPC while switching during refresh');
+  finish(clone(f));await read;assert.equal($('connectionBadge').textContent,'Connected');
+  console.log('RPC evidence: Track/Budget/Cash tab entry=0; existing Track read=1; additional tab calls=0');
 });
 await check('all USD previews ignore out-of-order success/error, changed inputs, and cleared fields',async()=>{
   for(const [method,input,output] of [['updateConverter','converterAmount','converterUsd'],['updateExpensePreview','expenseAmount','expenseUsdPreview'],['updateCashPreview','cashAmount','cashUsdPreview']]){

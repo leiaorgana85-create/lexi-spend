@@ -21,8 +21,12 @@
   const calendarRefreshes = new Map();
   const rateRequests = new Map();
   const FX_KEY = 'lexiSpendV2FxRatesV1';
+  const FX_REFRESH_KEY = 'lexiSpendV2FxRefreshV1';
+  const FX_REFRESH_MS = 6 * 60 * 60 * 1000;
   let rates = {};
+  let rateRefreshAttempts = {};
   try { rates = JSON.parse(localStorage.getItem(FX_KEY) || '{}') || {}; } catch (_) {}
+  try { rateRefreshAttempts = JSON.parse(localStorage.getItem(FX_REFRESH_KEY) || '{}') || {}; } catch (_) {}
 
   function allowedOrigin(origin) {
     try {
@@ -378,8 +382,8 @@
     };
   }
 
-  async function reconcileBudgetResult(functionName, result, options = {}, parameters = []) {
-    if (!budgetReconciliationActive() || !result?.summary || !['getAppState', 'logExpense', 'deleteExpense'].includes(functionName)) {
+  async function reconcileBudgetResult(functionName, result, options = {}, parameters = [], budgetActive = budgetReconciliationActive()) {
+    if (!budgetActive || !result?.summary || !['getAppState', 'logExpense', 'deleteExpense'].includes(functionName)) {
       return result;
     }
     const original = result.summary;
@@ -463,8 +467,11 @@
       return refreshCalendarMonth(month, options);
     }
 
+    // Capture request ownership before awaiting the backend. A later tab tap
+    // must not turn a Track read into a Budget reconciliation request.
+    const budgetActive = budgetReconciliationActive();
     const result = await callBackend(name, parameters, options);
-    return reconcileBudgetResult(name, result, options, parameters);
+    return reconcileBudgetResult(name, result, options, parameters, budgetActive);
   }
 
   function validSavedRate(value) {
@@ -485,6 +492,33 @@
     return latest;
   }
 
+  function getConverterRate(currency, date) {
+    const curr = String(currency || '').trim().toUpperCase();
+    const day = String(date || '').trim();
+    if (!curr || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+    if (curr === 'USD') return { rate:1, effectiveDate:day };
+    const exact = rates[`${curr}:${day}`];
+    const fx = validSavedRate(exact) ? exact : latestSavedRate(curr, day);
+    return validSavedRate(fx) ? { ...fx } : null;
+  }
+
+  function fetchSavedRate(curr, day, options = {}) {
+    const key = `${curr}:${day}`;
+    if (rateRequests.has(key)) return rateRequests.get(key);
+    const request = callBackend('previewUsd', [1, curr, day], { timeoutMs:20000, ...options })
+      .then(result => {
+        if (!(Number(result?.rate) > 0) || !Number.isFinite(Number(result.rate))) throw new Error('Invalid exchange rate.');
+        rates[key] = { rate:Number(result.rate), effectiveDate:result.effectiveDate || day, source:result.source || '', fetchedAt:Date.now() };
+        // Preserve dated reference rates for historical and offline previews.
+        const keys = Object.keys(rates).sort((a,b) => b.slice(-10).localeCompare(a.slice(-10)));
+        keys.slice(90).forEach(old => delete rates[old]);
+        try { localStorage.setItem(FX_KEY, JSON.stringify(rates)); } catch (_) {}
+        return rates[key];
+      }).finally(() => rateRequests.delete(key));
+    rateRequests.set(key, request);
+    return request;
+  }
+
   async function previewUsd(parameters, options = {}) {
     const [amount, currency, date] = parameters;
     const n = Number(amount);
@@ -494,49 +528,44 @@
       throw new Error('Invalid conversion.');
     }
     if (curr === 'USD') return { rate:1, usdAmount:Math.round(n * 100) / 100, effectiveDate:day };
-    const key = `${curr}:${day}`;
-    let fx = rates[key];
+    let fx = rates[`${curr}:${day}`];
     if (!validSavedRate(fx)) {
       const savedFx = latestSavedRate(curr, day);
       if (navigator.onLine === false) {
         if (!savedFx) throw new Error('No saved exchange rate available.');
         fx = savedFx;
       } else {
-        try {
-          if (!rateRequests.has(key)) {
-            const request = callBackend('previewUsd', [1, curr, day], { timeoutMs:20000, ...options })
-              .then(result => {
-                if (!(Number(result?.rate) > 0) || !Number.isFinite(Number(result.rate))) throw new Error('Invalid exchange rate.');
-                rates[key] = { rate:Number(result.rate), effectiveDate:result.effectiveDate || day, source:result.source || '' };
-                // Bound storage; each entry is a dated reference rate, never a rounded dollar preview.
-                const keys = Object.keys(rates).sort((a,b) => b.slice(-10).localeCompare(a.slice(-10)));
-                keys.slice(90).forEach(old => delete rates[old]);
-                try { localStorage.setItem(FX_KEY, JSON.stringify(rates)); } catch (_) {}
-                return rates[key];
-              }).finally(() => rateRequests.delete(key));
-            rateRequests.set(key, request);
-          }
-          fx = await rateRequests.get(key);
-        } catch (error) {
-          if (!savedFx) throw error;
-          fx = savedFx;
-        }
+        try { fx = await fetchSavedRate(curr, day, options); }
+        catch (error) { if (!savedFx) throw error; fx = savedFx; }
       }
     }
     return { ...fx, usdAmount:Math.round((n * Number(fx.rate) + Number.EPSILON) * 100) / 100 };
   }
 
+  // Invoked on startup/data refresh or currency change, never by converter typing.
+  // A failed background attempt is also throttled across reloads.
   function warmRate(currency, date) {
-    if (navigator.onLine === false) return;
-    void previewUsd([1, currency, date]).catch(() => {});
+    const curr = String(currency || '').trim().toUpperCase();
+    const day = String(date || '').trim();
+    if (navigator.onLine === false || !curr || curr === 'USD' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return;
+    const key = `${curr}:${day}`;
+    if (rateRequests.has(key)) return rateRequests.get(key).catch(() => null);
+    const cached = getConverterRate(curr, day);
+    const now = Date.now();
+    const last = Math.max(Number(cached?.fetchedAt || 0), Number(rateRefreshAttempts[curr] || 0));
+    if (last > 0 && now >= last && now - last < FX_REFRESH_MS) return;
+    rateRefreshAttempts[curr] = now;
+    try { localStorage.setItem(FX_REFRESH_KEY, JSON.stringify(rateRefreshAttempts)); } catch (_) {}
+    return fetchSavedRate(curr, day).catch(() => null);
   }
 
   async function connect(code, today) {
+    const budgetActive = budgetReconciliationActive();
     await saveCode(code);
     resetBridge();
     try {
       const result = await callBackend('getAppState', [today, '']);
-      return await reconcileBudgetResult('getAppState', result, {}, [today, '']);
+      return await reconcileBudgetResult('getAppState', result, {}, [today, ''], budgetActive);
     } catch (error) {
       await clearCode();
       throw error;
@@ -561,6 +590,7 @@
     clearCode,
     hasCode,
     warmRate,
+    getConverterRate,
     budgetWeekForDate,
     resetBridge
   });

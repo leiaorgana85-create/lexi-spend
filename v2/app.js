@@ -40,6 +40,8 @@
     manualDates: {},
     localDay: localIsoDate(),
     syncing: false,
+    appReadView: '',
+    appReadInFlight: false,
     manualRefreshPending: false,
     flushing: false,
     lastConfirmedAt: 0,
@@ -151,7 +153,7 @@
     for (const id of Object.keys(restoredSelections)) {
       if ($(id)?.value === restoredSelections[id]) delete restoredSelections[id];
     }
-    SpendApi.warmRate?.($('expenseCurrency').value, localIsoDate());
+    warmConverterRate();
   }
 
   function readFormDrafts() {
@@ -457,7 +459,7 @@
     renderCash();
     setLedgerButtons(state.busy);
     setText('settingsBackendVersion', state.app.appVersion || '—');
-    setText('settingsFrontendVersion', document.documentElement?.dataset?.appVersion || 'v1.16');
+    setText('settingsFrontendVersion', document.documentElement?.dataset?.appVersion || 'v1.18');
     renderOutboxStatus();
     if (persist) saveJson(APP_STATE_CACHE_KEY, { savedAt:Date.now(), confirmedAt:state.lastConfirmedAt, app:state.app });
   }
@@ -505,6 +507,7 @@
     if (state.syncing) return false;
     state.syncQueued = false;
     state.syncing = true;
+    state.appReadView = state.activeView;
     state.lastRefreshAttemptAt = Date.now();
     renderOutboxStatus();
 
@@ -514,11 +517,19 @@
         try {
           const requestVersion = state.ledgerVersion;
           const requestDay = localIsoDate();
-          const result = await SpendApi.call(
-            'getAppState',
-            [requestDay, state.cashCurrency || ''],
-            { timeoutMs:20000 }
-          );
+          state.appReadInFlight = true;
+          renderOutboxStatus();
+          let result;
+          try {
+            result = await SpendApi.call(
+              'getAppState',
+              [requestDay, state.cashCurrency || ''],
+              { timeoutMs:20000 }
+            );
+          } finally {
+            state.appReadInFlight = false;
+            renderOutboxStatus();
+          }
           if (requestVersion !== state.ledgerVersion || state.busy || state.flushing || requestDay !== localIsoDate()) {
             state.syncQueued = true;
             return false;
@@ -552,6 +563,8 @@
       return false;
     } finally {
       state.syncing = false;
+      state.appReadView = '';
+      state.appReadInFlight = false;
       renderOutboxStatus();
       if (state.syncQueued && !state.busy && !state.flushing) void loadAppState(false);
     }
@@ -576,12 +589,19 @@
     try { return localStorage.getItem(VIEW_KEY) || 'track'; } catch (_) { return 'track'; }
   }
 
-  let converterTimer = null;
   let converterVersion = 0;
-  function scheduleConverter() {
-    converterVersion++;
-    clearTimeout(converterTimer);
-    converterTimer = setTimeout(updateConverter, 40);
+  function scheduleConverter() { void updateConverter(); }
+
+  function warmConverterRate() {
+    const currency = $('expenseCurrency').value;
+    const today = localIsoDate();
+    const request = SpendApi.warmRate?.(currency, today);
+    if (request?.then) void request.then(() => {
+      if (currency === $('expenseCurrency').value && today === localIsoDate() &&
+          $('converterAmount').value && SpendApi.getConverterRate?.(currency, today)) {
+        void updateConverter();
+      }
+    }).catch(() => {});
   }
   async function updateConverter() {
     const version = ++converterVersion;
@@ -591,12 +611,23 @@
     const isCurrent = () => version === converterVersion && input === $('converterAmount').value && currency === $('expenseCurrency').value && today === localIsoDate();
     const amount = Number(input || 0);
     if (!Number.isFinite(amount) || amount < 0) { setText('converterUsd', '$—'); setStatus('converterStatus', ''); return; }
-    setStatus('converterStatus', amount ? '…' : '');
     if (!amount) { setText('converterUsd', '$0.00'); setStatus('converterStatus', ''); return; }
+    const cached = SpendApi.getConverterRate?.(currency, today);
+    if (cached) {
+      setText('converterUsd', `≈ ${money(Math.round((amount * Number(cached.rate) + Number.EPSILON) * 100) / 100)} (est.)`);
+      setStatus('converterStatus', cached.effectiveDate || '');
+      return;
+    }
+    setStatus('converterStatus', '…');
+    if (navigator.onLine === false && SpendApi.getConverterRate) {
+      setText('converterUsd', '$—');
+      setStatus('converterStatus', 'Unavailable', true);
+      return;
+    }
     try {
       const r = await SpendApi.call('previewUsd', [amount, currency, today]);
       if (!isCurrent()) return;
-      setText('converterUsd', money(r.usdAmount));
+      setText('converterUsd', `≈ ${money(r.usdAmount)} (est.)`);
       setStatus('converterStatus', r.effectiveDate || '');
     } catch (error) { if (isCurrent()) setStatus('converterStatus', 'Unavailable', true); }
   }
@@ -723,7 +754,7 @@
 
   function renderOutboxStatus() {
     const calendarLoading = state.activeView === 'calendar' && state.calendarLoads.has(monthKey(state.calendarCursor));
-    const refreshing = state.syncing || calendarLoading || state.manualRefreshPending;
+    const refreshing = (state.appReadInFlight && state.appReadView === state.activeView) || calendarLoading;
     const entries = Object.values(readOutbox());
     const count = entries.length;
     const blocked = entries.filter(x => x.blocked).length;
@@ -737,7 +768,7 @@
     setText('settingsLastSynced', state.lastConfirmedAt ? new Date(state.lastConfirmedAt).toLocaleString() : 'Not yet confirmed');
     const manualButton = $('headerRefreshButton');
     if (manualButton) {
-      manualButton.disabled = state.busy || state.flushing || refreshing || navigator.onLine === false;
+      manualButton.disabled = state.busy || state.flushing || state.syncing || state.manualRefreshPending || refreshing || navigator.onLine === false;
       manualButton.setAttribute('aria-busy', refreshing ? 'true' : 'false');
     }
     let host = $('pendingChanges');
@@ -1478,7 +1509,7 @@
     $('expenseCurrency').addEventListener('change', () => {
       try { localStorage.setItem(EXPENSE_CURRENCY_KEY, $('expenseCurrency').value); } catch (_) {}
       scheduleConverter();
-      SpendApi.warmRate?.($('expenseCurrency').value, localIsoDate());
+      warmConverterRate();
     });
     ['cashAmount','atmFee','cashDate'].forEach(id => {
       const el = $(id);
