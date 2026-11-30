@@ -603,6 +603,30 @@ await check('converter online seed, offline reload, zero typing RPCs and six-hou
   await h.realWarmRate('THB','2030-01-15');assert.equal(messages.length,2);
   console.log('RPC evidence: seed=1; cached online typing=0; offline reload=0; six-hour refresh=1; typing during refresh=0');
 });
+await check('bounded dated FX history retains each currency’s newest offline reference',async()=>{
+  const saved={ 'GTQ:2029-01-01':{rate:0.13,effectiveDate:'2029-01-01'} };
+  for(let i=1;i<=90;i++){
+    const day=new Date(Date.UTC(2030,0,15-i)).toISOString().slice(0,10);
+    saved['THB:'+day]={rate:0.03,effectiveDate:day};
+  }
+  const h=harness({realApi:true,savedRates:JSON.stringify(saved)}),{w}=h;
+  w.localStorage.setItem('lexiSpendPrivateApiCodeV1','fixture-code');
+  const messages=[],target={postMessage:message=>messages.push(message)};
+  const reply=data=>w.dispatchEvent(new w.MessageEvent('message',{origin:'https://script.googleusercontent.com',source:target,data}));
+  const refresh=h.realWarmRate('THB','2030-01-15');await turn();
+  reply({type:'lexi-spend-bridge-ready'});await turn();
+  assert.equal(messages.length,1);
+  reply({type:'lexi-spend-result',id:messages[0].id,ok:true,result:{rate:0.031,effectiveDate:'2030-01-15'}});
+  await refresh;
+  const storage=w.localStorage.getItem('lexiSpendV2FxRatesV1'), cache=JSON.parse(storage);
+  assert.equal(Object.keys(cache).length,90,'keep the existing dated-cache capacity');
+  assert.equal(cache['GTQ:2029-01-01'].rate,0.13,'retain the other currency’s only rate');
+  const offline=harness({realApi:true,savedRates:storage});
+  Object.defineProperty(offline.w.navigator,'onLine',{configurable:true,value:false});
+  offline.$('expenseCurrency').value='GTQ';
+  offline.$('converterAmount').value='100';offline.a.scheduleConverter();
+  assert.equal(offline.$('converterUsd').textContent,'≈ $13.00 (est.)');
+});
 await check('Track Budget Cash tabs issue no RPC and hide another view’s in-flight read',async()=>{
   const h=harness(),{w,a,$,f}=h;
   a.bind();w.eval(source('v2/release.js'));await a.loadAppState(false);h.calls.length=0;
