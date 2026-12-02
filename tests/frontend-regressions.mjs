@@ -397,6 +397,43 @@ await check('Calendar draws uncached month dates immediately without showing old
   assert.equal(h.$('selectedDayTotal').textContent,'—');
   replies.shift()(emptyMonth());await turn();assert.equal(h.$('selectedDayTotal').textContent,'$0.00');
 });
+await check('Calendar shows a negative net day, zero net day and item counts, but no total on an empty day',async()=>{
+  const h=harness();h.a.state.activeView='calendar';
+  const days={
+    '2030-01-15':{totalUsd:-12.34,count:2,categories:{'Category A':-12.34},transactions:[{merchant:'Fixture credit',usdAmount:-20},{merchant:'Fixture charge',usdAmount:7.66}]},
+    '2030-01-16':{totalUsd:0,count:2,categories:{'Category A':0},transactions:[{merchant:'Fixture credit',usdAmount:-5},{merchant:'Fixture charge',usdAmount:5}]},
+    '2030-01-17':{totalUsd:0,count:0,transactions:[]}
+  };
+  h.setHandler(async()=>({...emptyMonth(),days}));
+  await h.a.loadCalendarMonth('2030-01');
+  const cell=d=>h.$('calendarGrid').querySelector(`[data-date="${d}"]`);
+  assert.equal(cell('2030-01-15').querySelector('.day-spend').textContent,'−$12.34');
+  assert.ok(cell('2030-01-15').querySelector('.day-spend').classList.contains('refund'));
+  assert.equal(cell('2030-01-15').querySelector('.day-count').textContent,'2 items');
+  assert.equal(h.$('selectedDayTotal').textContent,'−$12.34');
+  assert.equal(h.$('selectedDayTransactions').children.length,2);
+  assert.equal(cell('2030-01-16').querySelector('.day-spend').textContent,'$0.00');
+  assert.equal(cell('2030-01-16').querySelector('.day-count').textContent,'2 items');
+  assert.ok(!cell('2030-01-16').querySelector('.day-spend').classList.contains('refund'));
+  assert.equal(cell('2030-01-17').querySelector('.day-spend'),null);
+});
+await check('Calendar period total uses only loaded stay-month summary, not monthly totals or ATM fees',async()=>{
+  const h=harness();h.a.bind();h.a.state.activeView='calendar';
+  Object.assign(h.a.state.app.summary,{periodNumber:2,periodStart:'2030-01-10',periodEnd:'2030-02-09',budgetTotal:123.45});
+  h.setHandler(async()=>({...emptyMonth(),monthTotalUsd:999,monthAtmFeesUsd:20,atmFeeEntries:[{date:'2030-01-15',atmFeeUsd:20}]}));
+  h.$('calendarPeriodTotal')?.remove();
+  await h.a.loadCalendarMonth('2030-01');
+  const total=()=>h.$('calendarPeriodTotal').textContent;
+  assert.equal(total(),'Period 2 · Jan 10 – Feb 9: $123.45');
+  assert.equal(h.$('calendarAtmFees').textContent,'$20.00');
+  h.a.state.app.summary.budgetTotal=0;h.a.renderApp();
+  assert.equal(total(),'Period 2 · Jan 10 – Feb 9: $0.00');
+  h.a.state.app.summary.budgetTotal=123.45;h.a.renderApp();
+  h.$('calendarGrid').querySelector('[data-date="2030-01-01"]').click();assert.equal(total(),'—');
+  h.$('calendarNextButton').click();await turn();assert.equal(total(),'Period 2 · Jan 10 – Feb 9: $123.45');
+  h.$('calendarNextButton').click();await turn();assert.equal(total(),'—');
+  assert.ok(h.calls.every(x=>x[0]==='getCalendarMonth'),'no new app-state reads for period display');
+});
 await check('Calendar warm visits reuse confirmed data for five minutes while forced and stale reads still refresh',async()=>{
   const h=harness();h.a.state.activeView='calendar';
   await h.a.loadCalendarMonth('2030-01');await h.a.loadCalendarMonth('2030-01');await h.a.loadCalendarMonth('2030-01');
