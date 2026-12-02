@@ -457,9 +457,10 @@
     renderRecent();
     renderBudget();
     renderCash();
+    renderCalendarPeriod();
     setLedgerButtons(state.busy);
     setText('settingsBackendVersion', state.app.appVersion || '—');
-    setText('settingsFrontendVersion', document.documentElement?.dataset?.appVersion || 'v1.19');
+    setText('settingsFrontendVersion', document.documentElement?.dataset?.appVersion || 'v1.20');
     renderOutboxStatus();
     if (persist) saveJson(APP_STATE_CACHE_KEY, { savedAt:Date.now(), confirmedAt:state.lastConfirmedAt, app:state.app });
   }
@@ -1242,6 +1243,34 @@
     void loadCalendarMonth(month, true);
   }
 
+  function calendarMoney(value) {
+    const n = Number(value || 0);
+    return n < 0 ? `−${money(-n)}` : money(n);
+  }
+
+  function renderCalendarPeriod() {
+    let host = $('calendarPeriodTotal');
+    if (!host) {
+      // Older cached HTML can run the current script without a reload.
+      const fees = $('calendarAtmFees')?.parentElement;
+      if (!fees?.parentNode) return;
+      host = document.createElement('div');
+      host.id = 'calendarPeriodTotal';
+      host.className = 'calendar-period-total';
+      fees.parentNode.insertBefore(host, fees);
+    }
+    const summary = state.app?.summary;
+    const date = state.selectedDate || localIsoDate();
+    const start = summary?.periodStart;
+    const end = summary?.periodEnd;
+    const range = compactDateRange(start, end);
+    const loaded = Boolean(range && date >= start && date <= end &&
+      summary?.budgetTotal != null && Number.isFinite(Number(summary.budgetTotal)));
+    host.textContent = loaded
+      ? `Period${summary.periodNumber != null ? ' ' + summary.periodNumber : ''} · ${range.replace('–', ' – ')}: ${calendarMoney(summary.budgetTotal)}`
+      : '—';
+  }
+
   function renderCalendar(data) {
     setText('calendarMonthTitle', monthTitle(state.calendarCursor));
     const host = $('calendarGrid');
@@ -1275,13 +1304,14 @@
       number.className = 'day-number';
       number.textContent = String(date.getDate());
       button.appendChild(number);
-      if (day && Number(day.totalUsd) > 0) {
+      const itemCount = Number(day?.count ?? day?.transactions?.length ?? 0);
+      if (itemCount > 0) {
         const spend = document.createElement('span');
-        spend.className = 'day-spend';
-        spend.textContent = money(day.totalUsd);
+        spend.className = Number(day.totalUsd) < 0 ? 'day-spend refund' : 'day-spend';
+        spend.textContent = calendarMoney(day.totalUsd);
         const count = document.createElement('span');
         count.className = 'day-count';
-        count.textContent = `${day.count || 0} item${Number(day.count) === 1 ? '' : 's'}`;
+        count.textContent = `${itemCount} item${itemCount === 1 ? '' : 's'}`;
         button.append(spend, count);
       }
       const dayFees = feesByDate.get(iso) || [];
@@ -1308,19 +1338,20 @@
       state.selectedDate = today.slice(0,7) === month ? today : `${month}-01`;
     }
     host.querySelector(`[data-date="${state.selectedDate}"]`)?.classList.add('selected');
+    renderCalendarPeriod();
     renderDayDetails(data, state.selectedDate);
   }
 
   function renderDayDetails(data, date) {
     setText('selectedDayTitle', new Date(`${date}T12:00:00`).toLocaleDateString(undefined, { weekday:'long', month:'short', day:'numeric' }));
     const day = data?.days?.[date] || { totalUsd:0, categories:{}, transactions:[] };
-    setText('selectedDayTotal', data ? money(day.totalUsd) : '—');
+    setText('selectedDayTotal', data ? calendarMoney(day.totalUsd) : '—');
     const chips = $('selectedDayCategories');
     chips.replaceChildren();
     Object.entries(day.categories || {}).sort((a,b) => b[1] - a[1]).forEach(([name,value]) => {
       const chip = document.createElement('span');
       chip.className = 'category-chip';
-      chip.textContent = `${name} ${money(value)}`;
+      chip.textContent = `${name} ${calendarMoney(value)}`;
       chips.appendChild(chip);
     });
     const list = $('selectedDayTransactions');
@@ -1346,7 +1377,7 @@
       amount.append(document.createTextNode(localMoney(tx.localAmount, tx.currency)));
       const usd = document.createElement('span');
       usd.className = 'calendar-txn-usd';
-      usd.textContent = ` (${money(tx.usdAmount)})`;
+      usd.textContent = ` (${calendarMoney(tx.usdAmount)})`;
       amount.appendChild(usd);
 
       item.append(main, amount);
