@@ -32,6 +32,9 @@
     calendar: new Map(),
     calendarLoads: new Map(),
     calendarVersions: new Map(),
+    calendarPeriods: new Map(),
+    calendarPeriodRetries: new Map(),
+    calendarPeriodRead: null,
     selectedDate: '',
     busy: false,
     ledgerVersion: 0,
@@ -255,6 +258,7 @@
     state.busy = false;
     setLedgerButtons(false);
     refreshLocalDates();
+    if (state.activeView === 'calendar') renderCalendarPeriod();
     if (state.syncQueued && !state.syncing) void loadAppState(false);
   }
 
@@ -460,7 +464,7 @@
     renderCalendarPeriod();
     setLedgerButtons(state.busy);
     setText('settingsBackendVersion', state.app.appVersion || '—');
-    setText('settingsFrontendVersion', document.documentElement?.dataset?.appVersion || 'v1.20');
+    setText('settingsFrontendVersion', document.documentElement?.dataset?.appVersion || 'v1.21');
     renderOutboxStatus();
     if (persist) saveJson(APP_STATE_CACHE_KEY, { savedAt:Date.now(), confirmedAt:state.lastConfirmedAt, app:state.app });
   }
@@ -1248,6 +1252,35 @@
     return n < 0 ? `−${money(-n)}` : money(n);
   }
 
+  function calendarPeriodSummary(summary, date) {
+    const start = summary?.periodStart;
+    const end = summary?.periodEnd;
+    if (!compactDateRange(start, end) || date < start || date > end ||
+        ['upcoming', 'past'].includes(summary?.stayStatus) ||
+        (summary?.stayStart && date < summary.stayStart) ||
+        (summary?.stayEnd && date > summary.stayEnd) ||
+        summary?.budgetTotal == null || !Number.isFinite(Number(summary.budgetTotal))) return null;
+    // Monthly column N = budgeted categories + GLP-1 (not budgeted).
+    const glp = (summary.categories || []).find(category => category.name === 'GLP-1');
+    const total = roundCalendarMoney(Number(summary.budgetTotal) + Number(glp?.spent || 0));
+    return { start, end, number:summary.periodNumber, total };
+  }
+
+  function calendarPeriodEntry(date) {
+    return [...state.calendarPeriods.values()].find(entry =>
+      entry.version === state.ledgerVersion && date >= entry.start && date <= entry.end);
+  }
+
+  function periodFresh(savedAt) {
+    const age = Date.now() - savedAt;
+    return savedAt > 0 && age >= 0 && age < CALENDAR_FRESH_MS;
+  }
+
+  function calendarPeriodText(period) {
+    if (!period) return '—';
+    return `Period${period.number != null ? ' ' + period.number : ''} · ${compactDateRange(period.start, period.end).replace('–', ' – ')}: ${calendarMoney(period.total)}`;
+  }
+
   function renderCalendarPeriod() {
     let host = $('calendarPeriodTotal');
     if (!host) {
@@ -1259,16 +1292,54 @@
       host.className = 'calendar-period-total';
       fees.parentNode.insertBefore(host, fees);
     }
-    const summary = state.app?.summary;
     const date = state.selectedDate || localIsoDate();
-    const start = summary?.periodStart;
-    const end = summary?.periodEnd;
-    const range = compactDateRange(start, end);
-    const loaded = Boolean(range && date >= start && date <= end &&
-      summary?.budgetTotal != null && Number.isFinite(Number(summary.budgetTotal)));
-    host.textContent = loaded
-      ? `Period${summary.periodNumber != null ? ' ' + summary.periodNumber : ''} · ${range.replace('–', ' – ')}: ${calendarMoney(summary.budgetTotal)}`
-      : '—';
+    const current = calendarPeriodSummary(state.app?.summary, date);
+    if (current) { host.textContent = calendarPeriodText(current); return; }
+    const entry = calendarPeriodEntry(date);
+    if (entry && periodFresh(entry.savedAt)) {
+      host.textContent = calendarPeriodText(entry.period);
+      return;
+    }
+    // Today is supplied by the normal snapshot, including an out-of-stay
+    // result. Never launch a second startup request for that date.
+    if (date === localIsoDate() || !state.app || state.activeView !== 'calendar' ||
+        navigator.onLine === false || state.needsAuthorization) {
+      host.textContent = calendarPeriodText(entry?.period);
+      return;
+    }
+    const retry = state.calendarPeriodRetries.get(date);
+    if (retry?.version === state.ledgerVersion && periodFresh(retry.savedAt)) {
+      host.textContent = entry?.period ? calendarPeriodText(entry.period) : 'Unavailable';
+      return;
+    }
+    host.textContent = '…';
+    if (state.calendarPeriodRead || state.busy || state.flushing) return;
+    const version = state.ledgerVersion;
+    const request = { date, version };
+    state.calendarPeriodRead = request;
+    // Separate from the shared current snapshot and its connection status.
+    Promise.resolve().then(() => SpendApi.call('getAppState', [date, state.cashCurrency || ''], { timeoutMs:30000 }))
+      .then(result => {
+        if (version !== state.ledgerVersion || state.busy || state.flushing) return;
+        if (!result?.summary) throw Error('Period summary unavailable');
+        const period = calendarPeriodSummary(result.summary, date);
+        // The backend can return the nearest stay for a date outside a stay.
+        // Only cache its period if the requested date actually belongs to it.
+        const record = { start:period?.start || date, end:period?.end || date,
+          period, savedAt:Date.now(), version };
+        for (const [key, old] of state.calendarPeriods) {
+          if (old.version !== version || (old.start <= record.end && old.end >= record.start)) state.calendarPeriods.delete(key);
+        }
+        state.calendarPeriods.set(record.start, record);
+        state.calendarPeriodRetries.delete(date);
+      })
+      .catch(() => {
+        if (version === state.ledgerVersion) state.calendarPeriodRetries.set(date, { savedAt:Date.now(), version });
+      })
+      .finally(() => {
+        if (state.calendarPeriodRead === request) state.calendarPeriodRead = null;
+        if (state.activeView === 'calendar') renderCalendarPeriod();
+      });
   }
 
   function renderCalendar(data) {
@@ -1616,6 +1687,12 @@
     // A manual refresh can read the main snapshot and selected Calendar month
     // concurrently; the previous serial reads needlessly prolonged Syncing.
     const manualCalendarMonth = force && state.activeView === 'calendar' ? monthKey(state.calendarCursor) : '';
+    if (manualCalendarMonth) {
+      const date = state.selectedDate || localIsoDate();
+      const entry = calendarPeriodEntry(date);
+      if (entry) entry.savedAt = 0;
+      state.calendarPeriodRetries.delete(date);
+    }
     const manualCalendarRead = manualCalendarMonth ? loadCalendarMonth(manualCalendarMonth, true) : null;
     const refreshed = await loadAppState(false);
     if (refreshed && state.activeView === 'calendar' && !manualCalendarRead) void loadCalendarMonth(monthKey(state.calendarCursor));
