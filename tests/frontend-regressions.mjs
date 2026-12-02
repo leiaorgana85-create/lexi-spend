@@ -385,7 +385,7 @@ await check('Calendar rejects a response predating a confirmed mutation and conv
 });
 await check('Calendar draws uncached month dates immediately without showing old transactions or false zero totals',async()=>{
   const h=harness();h.a.bind();h.a.state.activeView='calendar';const replies=[];
-  h.setHandler(()=>new Promise(resolve=>replies.push(resolve)));
+  h.setHandler(name=>name==='getAppState'?Promise.resolve(clone(h.f)):new Promise(resolve=>replies.push(resolve)));
   const first=h.a.loadCalendarMonth('2030-01');
   assert.equal(h.$('calendarGrid').children.length,42);
   assert.equal(h.$('selectedDayTotal').textContent,'—');
@@ -417,7 +417,7 @@ await check('Calendar shows a negative net day, zero net day and item counts, bu
   assert.ok(!cell('2030-01-16').querySelector('.day-spend').classList.contains('refund'));
   assert.equal(cell('2030-01-17').querySelector('.day-spend'),null);
 });
-await check('Calendar period total uses only loaded stay-month summary, not monthly totals or ATM fees',async()=>{
+await check('Calendar period total uses current summary including GLP-1, not calendar-month totals or ATM fees',async()=>{
   const h=harness();h.a.bind();h.a.state.activeView='calendar';
   Object.assign(h.a.state.app.summary,{periodNumber:2,periodStart:'2030-01-10',periodEnd:'2030-02-09',budgetTotal:123.45});
   h.setHandler(async()=>({...emptyMonth(),monthTotalUsd:999,monthAtmFeesUsd:20,atmFeeEntries:[{date:'2030-01-15',atmFeeUsd:20}]}));
@@ -428,11 +428,46 @@ await check('Calendar period total uses only loaded stay-month summary, not mont
   assert.equal(h.$('calendarAtmFees').textContent,'$20.00');
   h.a.state.app.summary.budgetTotal=0;h.a.renderApp();
   assert.equal(total(),'Period 2 · Jan 10 – Feb 9: $0.00');
+  h.a.state.app.summary.categories.push({name:'GLP-1',spent:12.34});h.a.renderApp();
+  assert.equal(total(),'Period 2 · Jan 10 – Feb 9: $12.34');
   h.a.state.app.summary.budgetTotal=123.45;h.a.renderApp();
-  h.$('calendarGrid').querySelector('[data-date="2030-01-01"]').click();assert.equal(total(),'—');
-  h.$('calendarNextButton').click();await turn();assert.equal(total(),'Period 2 · Jan 10 – Feb 9: $123.45');
-  h.$('calendarNextButton').click();await turn();assert.equal(total(),'—');
-  assert.ok(h.calls.every(x=>x[0]==='getCalendarMonth'),'no new app-state reads for period display');
+  h.$('calendarNextButton').click();await turn();assert.equal(total(),'Period 2 · Jan 10 – Feb 9: $135.79');
+  assert.ok(h.calls.every(x=>x[0]==='getCalendarMonth'),'no extra read within loaded current period');
+});
+await check('Calendar historical period lookup coalesces selections, caches across months for five minutes and preserves shared state',async()=>{
+  const h=harness();h.a.bind();h.a.state.activeView='calendar';
+  Object.assign(h.a.state.app.summary,{periodNumber:2,periodStart:'2030-01-10',periodEnd:'2030-02-09',budgetTotal:123.45});
+  const shared=h.a.state.app;
+  const historical={summary:{periodNumber:1,periodStart:'2029-12-10',periodEnd:'2030-01-09',stayStatus:'active',budgetTotal:200,categories:[{name:'GLP-1',spent:10}]}};
+  let finish;h.setHandler(name=>name==='getAppState'?new Promise(resolve=>finish=resolve):Promise.resolve(emptyMonth()));
+  await h.a.loadCalendarMonth('2030-01');
+  const total=()=>h.$('calendarPeriodTotal').textContent;
+  const select=d=>h.$('calendarGrid').querySelector(`[data-date="${d}"]`).click();
+  select('2030-01-01');assert.equal(total(),'…');await turn();
+  select('2030-01-05');assert.equal(total(),'…');await turn();
+  assert.equal(h.calls.filter(x=>x[0]==='getAppState').length,1);
+  assert.equal(h.calls.find(x=>x[0]==='getAppState')[1][0],'2030-01-01');
+  finish(clone(historical));await turn();assert.equal(total(),'Period 1 · Dec 10, 2029 – Jan 9, 2030: $210.00');
+  assert.strictEqual(h.a.state.app,shared);
+  select('2030-01-15');assert.equal(total(),'Period 2 · Jan 10 – Feb 9: $123.45');
+  select('2030-01-08');assert.match(total(),/\$210\.00/);
+  assert.equal(h.calls.filter(x=>x[0]==='getAppState').length,1);
+  h.setNow('2030-01-15T12:05:01Z');select('2030-01-08');await turn();
+  assert.equal(total(),'…');assert.equal(h.calls.filter(x=>x[0]==='getAppState').length,2);
+  finish(clone(historical));await turn();assert.match(total(),/\$210\.00/);
+});
+await check('Calendar outside-stay fallback is not mistaken for a real period and late responses cannot replace current selection',async()=>{
+  const h=harness();h.a.bind();h.a.state.activeView='calendar';
+  Object.assign(h.a.state.app.summary,{periodNumber:2,periodStart:'2030-01-10',periodEnd:'2030-02-09',budgetTotal:123.45});
+  let finish;h.setHandler(name=>name==='getAppState'?new Promise(resolve=>finish=resolve):Promise.resolve(emptyMonth()));
+  await h.a.loadCalendarMonth('2030-01');
+  const total=()=>h.$('calendarPeriodTotal').textContent;
+  const select=d=>h.$('calendarGrid').querySelector(`[data-date="${d}"]`).click();
+  select('2030-01-01');await turn();assert.equal(total(),'…');
+  select('2030-01-15');finish({summary:{...clone(h.a.state.app.summary),stayStatus:'upcoming'}});await turn();
+  assert.equal(total(),'Period 2 · Jan 10 – Feb 9: $123.45');
+  select('2030-01-01');assert.equal(total(),'—');await turn();
+  assert.equal(h.calls.filter(x=>x[0]==='getAppState').length,1);
 });
 await check('Calendar warm visits reuse confirmed data for five minutes while forced and stale reads still refresh',async()=>{
   const h=harness();h.a.state.activeView='calendar';
