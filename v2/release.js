@@ -29,6 +29,7 @@
         justify-content:space-between;
         gap:4px;
       }
+      #cashScreen .cash-monthly-fees { grid-template-columns:minmax(0,1fr); }
       #cashScreen .cash-quick-metrics span { font-size:8.5px; line-height:1; white-space:nowrap; }
       #cashScreen .cash-quick-metrics strong { font-size:10.5px; line-height:1; white-space:nowrap; }
     `;
