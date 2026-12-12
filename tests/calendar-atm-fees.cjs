@@ -60,3 +60,22 @@ const feb = context.v2GetCalendarMonth_('2030-02');
 assert.equal(feb.monthAtmFeesUsd, 0);
 assert.equal(feb.atmFeeEntries.length, 0);
 console.log('PASS calendar ATM fees: selected-month isolation and expense-total separation.');
+
+// Recent withdrawals are global, date-ordered, and not limited to either fee month.
+const historyRows = [
+  cashRow('2029-12-31', 100, 2.50, 'previous'),
+  cashRow('2030-01-03', 100, 3.25, 'current-a'),
+  cashRow('2029-11-02', 100, 1.25, 'older'),
+  cashRow('2030-01-04', 0, 0, 'current-b'),
+  cashRow('2029-09-01', 100, 1, 'oldest'),
+  cashRow('2029-12-15', 100, 4.50, 'previous-b')
+];
+historyRows[1][2] = 'USD';
+const history = context.getCashHistory_(historyRows, '2030-01-15');
+assert.equal(history.previousMonth, '2029-12');
+assert.equal(history.currentFeesUsd, 3.25);
+assert.equal(history.previousFeesUsd, 7);
+assert.deepEqual(Array.from(history.recent, r => r.entryId), ['current-b','current-a','previous','previous-b','older']);
+assert.equal(context.getCashHistory_([], '2030-01-15').recent.length, 0);
+assert.equal(context.getCashHistory_(historyRows, '2030-03-15').previousFeesUsd, 0);
+console.log('PASS Cash history: global last five, zero fees, cross-year and cross-currency totals.');

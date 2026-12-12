@@ -56,6 +56,38 @@ function harness({ realApi=false, savedPending=null, savedCurrency=null, savedCa
 let passed=0;
 async function check(name,fn){await fn();passed++;console.log(`PASS ${name}`);}
 try {
+await check('Cash shows five global withdrawals and two calendar-month fees, preserving wallet selection',async()=>{
+  const h=harness(),{a,$}=h;
+  const recent=Array.from({length:6},(_,i)=>({entryId:'history'+i,date:i===0?'2030-01-03':'2029-12-0'+(6-i),amount:100,currency:i%2?'USD':'THB',atmFee:10,atmFeeUsd:2,usdEquivalent:3}));
+  a.state.app.cashHistory={month:'2030-01',previousMonth:'2029-12',currentFeesUsd:2,previousFeesUsd:10,recent};
+  a.renderApp();
+  assert.equal($('withdrawalsTitle').textContent,'Recent Withdrawals');
+  assert.equal($('cashFees').textContent,'$2.00');
+  assert.equal($('cashPreviousFees').textContent,'$10.00');
+  assert.equal($('cashPreviousFees').previousElementSibling.textContent,'December ATM fee');
+  assert.equal($('recentWithdrawals').querySelectorAll('.txnCompact').length,5);
+  assert.match($('recentWithdrawals').textContent,/USD/);
+  assert.equal($('cashBalance').textContent,'2,000 THB');
+  h.setNow('2030-02-01T12:00:00Z');a.renderApp();
+  assert.equal($('cashFees').textContent,'—');
+  assert.equal($('cashPreviousFees').textContent,'—');
+  assert.equal($('cashPreviousFees').previousElementSibling.textContent,'January ATM fee');
+});
+await check('Cash history updates after a confirmed historical save and delete',async()=>{
+  const h=harness(),{a,$}=h;
+  a.state.app.cashHistory={month:'2030-01',previousMonth:'2029-12',currentFeesUsd:0,previousFeesUsd:0,recent:[]};
+  const withdrawal={entryId:'historic-cash',date:'2029-12-27',amount:100,currency:'THB',atmFee:5,atmFeeUsd:1};
+  h.setHandler(async name=>name==='addCashWithdrawal'?{withdrawal}:{deleted:withdrawal});
+  $('cashDate').value=withdrawal.date;$('cashAmount').value='100';$('atmFee').value='5';
+  await a.saveCash({preventDefault(){}});
+  assert.equal($('cashPreviousFees').textContent,'$1.00');
+  assert.equal($('cashFees').textContent,'$0.00');
+  assert.equal($('recentWithdrawals').querySelectorAll('.txnCompact').length,1);
+  await a.deleteCash(withdrawal);
+  assert.equal($('cashPreviousFees').textContent,'$0.00');
+  assert.equal($('recentWithdrawals').querySelectorAll('.txnCompact').length,0);
+  assert.equal(a.state.app.cashWallets.THB.balance,2000);
+});
 await check('GTQ replaces VND in both selectable currency lists',async()=>{
   const h=harness();
   const expected=['THB','KRW','GTQ','MXN','USD'];

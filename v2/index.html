@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-build="2026-11-25.stay-month-week-reconciliation" data-app-version="v1.21">
+<html lang="en" data-build="2026-11-25.stay-month-week-reconciliation" data-app-version="v1.22">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
@@ -174,6 +174,10 @@
           <div><span>Withdrawn</span><strong id="cashWithdrawn">0</strong></div>
           <div><span>Cash spent</span><strong id="cashSpent">0</strong></div>
         </div>
+        <div class="cash-quick-metrics cash-monthly-fees">
+          <div><span>Previous month ATM fee</span><strong id="cashPreviousFees">—</strong></div>
+          <div><span>Current month ATM fee</span><strong id="cashFees">—</strong></div>
+        </div>
       </section>
       <form id="cashForm" class="entry-panel cash-entry-panel" novalidate>
         <div class="form-grid amount-currency-grid">
@@ -197,11 +201,8 @@
           <span id="cashStatus" class="small-muted" aria-live="polite"></span>
         </div>
       </form>
-      <section class="v1-recent-card cash-recent-card" aria-label="Monthly ATM fees and current month withdrawals">
-        <div class="cash-fee-compact">
-          <span>ATM fees</span><strong id="cashFees">$0.00</strong>
-        </div>
-        <div id="withdrawalsTitle" class="v1-recent-title">Withdrawals</div>
+      <section class="v1-recent-card cash-recent-card" aria-label="Recent Withdrawals">
+        <div id="withdrawalsTitle" class="v1-recent-title">Recent Withdrawals</div>
         <div id="recentWithdrawals" class="v1-recent-list"></div>
       </section>
     </section>
@@ -254,7 +255,7 @@
         <div class="settings-row"><span>Backend</span><strong id="settingsBackendVersion">—</strong></div>
       </div>
       <div class="dialog-actions"><button id="refreshAppButton" class="ghost-button" type="button">Refresh data</button><button id="reconnectButton" class="ghost-button" type="button">Enter API code</button><button id="forgetApiCodeButton" class="ghost-button danger-button" type="button">Forget API code</button></div>
-      <small id="appVersion" data-version="v1.21" style="display:block;font-size:10px;line-height:1.5;font-weight:400;color:var(--muted,#888);text-align:right;margin:10px 0 0"><span id="settingsFrontendVersion">v1.21</span></small>
+      <small id="appVersion" data-version="v1.22" style="display:block;font-size:10px;line-height:1.5;font-weight:400;color:var(--muted,#888);text-align:right;margin:10px 0 0"><span id="settingsFrontendVersion">v1.22</span></small>
     </div>
   </dialog>
 

@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const VERSION = 'v1.21';
+  const VERSION = 'v1.22';
   const APP_STATE_CACHE_KEY = 'lexiSpendV2AppState';
 
   function applyVersion() {
@@ -29,6 +29,7 @@
         justify-content:space-between;
         gap:4px;
       }
+      #cashScreen .cash-monthly-fees { grid-template-columns:minmax(0,1fr); }
       #cashScreen .cash-quick-metrics span { font-size:8.5px; line-height:1; white-space:nowrap; }
       #cashScreen .cash-quick-metrics strong { font-size:10.5px; line-height:1; white-space:nowrap; }
     `;
@@ -75,6 +76,8 @@
   function applyCashUi() {
     installCashUiStyles();
 
+    // New app.js renders its own complete history; keep the legacy shim for mixed shells.
+    if (document.getElementById('recentWithdrawals')?.dataset?.cashHistoryUi === 'true') return;
     const withdrawalsTitle = document.getElementById('withdrawalsTitle');
     if (withdrawalsTitle) {
       const month = new Date().toLocaleDateString(undefined, { month:'long' });
