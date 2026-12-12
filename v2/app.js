@@ -394,22 +394,32 @@
   function renderCash() {
     const cash = currentCash();
     if (!cash) return;
-    const currentMonthName = new Date().toLocaleDateString(undefined, { month:'long' });
+    const now = new Date();
+    const currentMonthName = now.toLocaleDateString(undefined, { month:'long' });
+    const previousMonthName = new Date(now.getFullYear(), now.getMonth() - 1, 1)
+      .toLocaleDateString(undefined, { month:'long' });
+    const history = state.app?.cashHistory;
+    const matchingMonth = history?.month === monthKey(now);
     setText('cashBalance', localMoney(cash.balance, cash.currency));
-    setText('cashFees', money(currentCalendarMonthAtmFeesUsd()));
+    setText('cashFees', matchingMonth ? money(history.currentFeesUsd) : history ? '—' : money(currentCalendarMonthAtmFeesUsd()));
+    setText('cashPreviousFees', matchingMonth ? money(history.previousFeesUsd) : '—');
     const cashFeesLabel = $('cashFees')?.previousElementSibling;
-    if (cashFeesLabel) cashFeesLabel.textContent = `ATM fees · ${currentMonthName}`;
+    if (cashFeesLabel) cashFeesLabel.textContent = `${currentMonthName} ATM fee`;
+    const previousLabel = $('cashPreviousFees')?.previousElementSibling;
+    if (previousLabel) previousLabel.textContent = `${previousMonthName} ATM fee`;
     setText('cashWithdrawn', localMoney(cash.withdrawals, cash.currency));
     setText('cashSpent', localMoney(cash.cashSpent, cash.currency));
-    setText('withdrawalsTitle', `Withdrawals · ${currentMonthName}`);
+    setText('withdrawalsTitle', 'Recent Withdrawals');
 
     const host = $('recentWithdrawals');
+    host.dataset.cashHistoryUi = 'true';
     host.replaceChildren();
-    const rows = Array.isArray(cash.monthWithdrawals)
-      ? cash.monthWithdrawals.slice().sort((a,b) => String(b?.date || '').localeCompare(String(a?.date || '')))
-      : [];
+    const complete = Array.isArray(history?.recent);
+    const rows = (complete ? history.recent : Array.isArray(cash.monthWithdrawals) ? cash.monthWithdrawals : [])
+      .slice().sort((a,b) => String(b?.date || '').localeCompare(String(a?.date || ''))).slice(0, 5);
     if (!rows.length) {
-      host.innerHTML = `<div class="list-empty">No ${currentMonthName} withdrawals.</div>`;
+      host.innerHTML = complete ? '<div class="list-empty">No withdrawals.</div>'
+        : '<div class="list-empty">Refresh to load withdrawal history.</div>';
       return;
     }
     rows.forEach(w => {
@@ -423,11 +433,10 @@
       title.textContent = w.date || 'Withdrawal';
       const meta = document.createElement('div');
       meta.className = 'txnCompactMeta';
-      meta.textContent = [
-        Number(w.atmFeeUsd || 0) ? `fee ${money(w.atmFeeUsd)}` : '',
-        Number(w.bankDebitUsd || 0) ? `bank ${money(w.bankDebitUsd)}` : '',
-        w.note || ''
-      ].filter(Boolean).join(' · ');
+      let detail = localMoney(w.amount, w.currency);
+      if (Number(w.atmFee || 0) > 0) detail += ` + ${localMoney(w.atmFee, w.currency)} Fee`;
+      if (Number(w.bankDebitUsd || 0) > 0) detail += `; Actual Visa Debit Amount ${money(w.bankDebitUsd)}`;
+      meta.textContent = detail;
       main.append(title);
       if (meta.textContent) main.append(meta);
 
@@ -464,7 +473,7 @@
     renderCalendarPeriod();
     setLedgerButtons(state.busy);
     setText('settingsBackendVersion', state.app.appVersion || '—');
-    setText('settingsFrontendVersion', document.documentElement?.dataset?.appVersion || 'v1.21');
+    setText('settingsFrontendVersion', document.documentElement?.dataset?.appVersion || 'v1.22');
     renderOutboxStatus();
     if (persist) saveJson(APP_STATE_CACHE_KEY, { savedAt:Date.now(), confirmedAt:state.lastConfirmedAt, app:state.app });
   }
@@ -1063,6 +1072,20 @@
       });
     }
     if (state.app.cash?.currency === currency) state.app.cash = state.app.cashWallets[currency];
+    // Keep the read-only global projection current without changing wallet accounting.
+    const history = state.app.cashHistory;
+    if (history && Array.isArray(history.recent)) {
+      const dateMonth = String(withdrawal.date || '').slice(0, 7);
+      const fee = Number(withdrawal.atmFeeUsd || 0);
+      if (dateMonth === history.month) history.currentFeesUsd = roundCalendarMoney(history.currentFeesUsd + sign * fee);
+      if (dateMonth === history.previousMonth) history.previousFeesUsd = roundCalendarMoney(history.previousFeesUsd + sign * fee);
+      const oldRows = history.recent;
+      history.recent = (sign > 0 ? [withdrawal, ...oldRows.filter(x => x.entryId !== withdrawal.entryId)]
+        : oldRows.filter(x => x.entryId !== withdrawal.entryId))
+        .sort((a,b) => String(b?.date || '').localeCompare(String(a?.date || ''))).slice(0, 5);
+      // A deleted displayed row may expose an older sixth withdrawal.
+      if (sign < 0 && oldRows.length === 5 && history.recent.length < 5) state.syncQueued = true;
+    }
     // A Cash Wallet edit changes the selected month's ATM-fee memo total.
     const affectedMonth = String(withdrawal.date || '').slice(0, 7);
     if (affectedMonth) {

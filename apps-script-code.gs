@@ -111,6 +111,35 @@ function bridgeExecute(
   );
 }
 
+// Read-only projection of the same Cash Wallet rows used by getAppState_.
+function getCashHistory_(rows, today) {
+  const month = today.slice(0, 7);
+  const year = Number(month.slice(0, 4));
+  const number = Number(month.slice(5, 7));
+  const previousMonth = number === 1 ? (year - 1) + '-12' : month.slice(0, 5) + String(number - 1).padStart(2, '0');
+  let previousFeesUsd = 0, currentFeesUsd = 0;
+  const recent = [];
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const r = rows[i];
+    const date = normalizeDateCell_(r[0]);
+    const amount = Number(r[1]) || 0;
+    const currency = String(r[2] || '').toUpperCase();
+    if (!date || !currency || amount <= 0) continue;
+    const atmFeeUsd = Number(r[6]) || 0;
+    if (date.slice(0, 7) === month) currentFeesUsd += atmFeeUsd;
+    if (date.slice(0, 7) === previousMonth) previousFeesUsd += atmFeeUsd;
+    recent.push({
+      date, amount, currency, fxRate:Number(r[3]) || 0,
+      usdEquivalent:Number(r[4]) || 0, atmFee:Number(r[5]) || 0,
+      atmFeeUsd, bankDebitUsd:Number(r[7]) || 0,
+      note:String(r[9] || ''), entryId:String(r[11] || '')
+    });
+  }
+  recent.sort((a,b) => b.date.localeCompare(a.date));
+  return { month, previousMonth, previousFeesUsd:roundMoney_(previousFeesUsd),
+    currentFeesUsd:roundMoney_(currentFeesUsd), recent:recent.slice(0, 5) };
+}
+
 function getAppState_(
   today,
   cashCurrency
@@ -222,6 +251,7 @@ function getAppState_(
       cashWallets[currency] ||
       null,
     cashWallets,
+    cashHistory: getCashHistory_(cashRows, current),
     summary:
       getSpendingSummary_(
         current,
