@@ -94,12 +94,8 @@ function v2ExtendRecentTransactions_(recent, limit) {
 
 function v2GetAppState_(today, cashCurrency) {
   v2EnsureActualUsdSchema_();
-  const result = getAppState_(today, cashCurrency);
+  const result = getAppState_(today, cashCurrency, v2TransactionView_);
   result.supportsActualUsd = true;
-  result.recent = v2ExtendRecentTransactions_(result.recent, 4).map(tx => {
-    const found = v2FindTransactionById_(getSheet_(), tx.entryId);
-    return found ? v2TransactionView_(found.row) : tx;
-  });
   return result;
 }
 
@@ -305,7 +301,7 @@ function v2LogExpense_(data) {
     if (rowNumber > maxRows) {
       sheet.insertRowsAfter(maxRows, Math.max(100, rowNumber - maxRows));
     }
-    sheet.getRange(rowNumber, 1, 1, 16).setValues([[
+    spendWriteRow_(sheet, rowNumber, [
       sheetDateValue_(date),
       merchant,
       category,
@@ -322,7 +318,7 @@ function v2LogExpense_(data) {
       receiptUrl,
       receiptFileId,
       actualUsd
-    ]]);
+    ], [2,6,9,10,13,14,15]);
     SpreadsheetApp.flush();
   } finally {
     lock.releaseLock();
@@ -345,6 +341,8 @@ function v2DeleteExpense_(entryId, today, stayContext) {
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
 
+  const warningKey = 'receipt-review:' + id;
+  const warning = 'Transaction deleted, but receipt cleanup needs review.';
   let receiptFileId = '';
   let result;
 
@@ -355,12 +353,14 @@ function v2DeleteExpense_(entryId, today, stayContext) {
       return {
         ok: true,
         alreadyDeleted: true,
+        receiptCleanupWarning: CacheService.getScriptCache().get(warningKey) ? warning : '',
         recent: getRecentTransactions_(4),
         summary: getSpendingSummary_(normalizeIsoDate_(today) || todayIso_())
       };
     }
 
     receiptFileId = String(found.row[14] || '').trim();
+    if (receiptFileId) CacheService.getScriptCache().put(warningKey, '1', 21600);
     result = deleteExpense_(id, today, stayContext);
     result.recent = v2ExtendRecentTransactions_(result.recent, 4).map(tx => {
       const found = v2FindTransactionById_(getSheet_(), tx.entryId);
@@ -374,9 +374,10 @@ function v2DeleteExpense_(entryId, today, stayContext) {
     try {
       trashReceiptInRoot_(receiptFileId);
       result.receiptDeleted = true;
+      CacheService.getScriptCache().remove(warningKey);
     } catch (error) {
       result.receiptDeleted = false;
-      result.receiptCleanupWarning = 'Transaction deleted, but receipt cleanup needs review.';
+      result.receiptCleanupWarning = warning;
     }
   }
   return result;
@@ -463,7 +464,7 @@ function v2AddCashWithdrawal_(data) {
     if (rowNumber > maxRows) {
       sheet.insertRowsAfter(maxRows, Math.max(100, rowNumber - maxRows));
     }
-    sheet.getRange(rowNumber, 1, 1, 12).setValues([[
+    spendWriteRow_(sheet, rowNumber, [
       sheetDateValue_(date),
       amount,
       currency,
@@ -476,7 +477,7 @@ function v2AddCashWithdrawal_(data) {
       note,
       new Date().toISOString(),
       entryId
-    ]]);
+    ], [3,9,10,12]);
   } finally {
     lock.releaseLock();
   }
@@ -617,7 +618,18 @@ function v2UploadReceipt_(data) {
   const ext = mimeType === 'image/png' ? 'png' : (mimeType === 'image/webp' ? 'webp' : 'jpg');
   const fileName = `${date}_receipt_${entryId}.${ext}`;
   const parts = date.split('-');
+  const bytes = Utilities.base64Decode(base64);
   const root = DriveApp.getFolderById(getReceiptRootFolderId_());
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    return v2SaveUniqueReceipt_(root, parts, fileName, bytes, mimeType);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function v2SaveUniqueReceipt_(root, parts, fileName, bytes, mimeType) {
   const yearFolder = getOrCreateFolder_(root, parts[0]);
   const monthFolder = getOrCreateFolder_(yearFolder, parts[1]);
 
@@ -627,7 +639,6 @@ function v2UploadReceipt_(data) {
     return { ok:true, deduped:true, url:file.getUrl(), fileId:file.getId(), name:file.getName() };
   }
 
-  const bytes = Utilities.base64Decode(base64);
   const file = monthFolder.createFile(Utilities.newBlob(bytes, mimeType, fileName));
   return { ok:true, deduped:false, url:file.getUrl(), fileId:file.getId(), name:file.getName() };
 }

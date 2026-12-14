@@ -13,8 +13,9 @@ assert(worker.includes('// App version: '+release.version),'Worker version misma
 const files=[[release.html,release.url],[release.worker,new URL('sw.js',release.url).href]];
 if(release.repository.endsWith('/lexi-spend')) {
  files.push(
-  ['v2/app.js',new URL('app.js',release.url).href],
-  ['v2/api.js',new URL('api.js',release.url).href],
+  ...execFileSync('git',['ls-files','-z','--','v2'],{encoding:'utf8'}).split('\0')
+    .filter(file=>file && file!==release.html && file!==release.worker)
+    .map(file=>[file,new URL(file.slice(3),release.url).href]),
   ['index.html',new URL('../index.html',release.url).href],
   ['bridge-state.js',new URL('../bridge-state.js',release.url).href]
  );

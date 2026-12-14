@@ -142,7 +142,8 @@ function getCashHistory_(rows, today) {
 
 function getAppState_(
   today,
-  cashCurrency
+  cashCurrency,
+  recentView
 ) {
   validateTransactionSchema_();
   validateCashSchema_();
@@ -192,7 +193,7 @@ function getAppState_(
             2,
             1,
             txLastRow - 1,
-            15
+            typeof recentView === 'function' ? 16 : 15
           )
           .getValues()
       : [];
@@ -216,6 +217,7 @@ function getAppState_(
       : [];
 
   const cashWallets = {};
+  const extras = cashExtras_();
 
   SUPPORTED_WALLET_CURRENCIES
     .forEach(curr => {
@@ -225,7 +227,8 @@ function getAppState_(
           5,
           txRows,
           current,
-          cashRows
+          cashRows,
+          extras
         );
     });
 
@@ -239,11 +242,9 @@ function getAppState_(
     stayEnd: stay.end || '',
     stayStatus: stay.status,
     staySource: STAYS_SHEET_NAME,
-    recent:
-      getRecentTransactions_(
-        3,
-        txRows
-      ),
+    recent: typeof recentView === 'function'
+      ? txRows.filter(r => normalizeCategory_(r[2]) !== 'Housing').slice(-4).reverse().map(recentView)
+      : getRecentTransactions_(3, txRows),
     cash:
       cashWallets[
         requestedCashCurrency
@@ -433,6 +434,33 @@ function deleteReceiptFile_(fileId) {
   return { ok:true };
 }
 
+// Preformat only the destination free text. Never coerce the ledger date or money.
+function spendWriteRow_(sheet, row, values, columns) {
+  const stored = values.slice();
+  for (const col of columns) {
+    sheet.getRange(row,col,1,1).setNumberFormat('@');
+    const text = String(values[col-1] == null ? '' : values[col-1]);
+    stored[col-1] = /^[=+\-@']/.test(text) ? "'" + text : text;
+  }
+  sheet.getRange(row,1,1,stored.length).setValues([stored]);
+  const first = columns[0];
+  const range = sheet.getRange(row,first,1,columns[columns.length-1]-first+1);
+  const actual = range.getValues()[0];
+  const formulas = range.getFormulas()[0];
+  for (const col of columns) {
+    if (formulas[col-first] || actual[col-first] !== values[col-1]) {
+      // Some input paths retain the escape itself. Repair only that new cell.
+      const cell = sheet.getRange(row,col,1,1);
+      if (!formulas[col-first] && actual[col-first] === "'" + values[col-1] &&
+          stored[col-1] !== values[col-1]) {
+        cell.setRichTextValue(SpreadsheetApp.newRichTextValue().setText(values[col-1]).build());
+        if (!cell.getFormula() && cell.getValue() === values[col-1]) continue;
+      }
+      throw new Error('Ledger text verification failed. Review the saved entry before retrying.');
+    }
+  }
+}
+
 function logExpense_(data) {
   const serverStartMs = Date.now();
   if (!data) {
@@ -583,11 +611,7 @@ function logExpense_(data) {
   if (nextRow > maxRows) {
     sheet.insertRowsAfter(maxRows, Math.max(100, nextRow - maxRows));
   }
-  sheet
-    .getRange(nextRow, 1, 1, 15)
-    .setValues([
-      newRow
-    ]);
+  spendWriteRow_(sheet, nextRow, newRow, [2,6,9,10,13]);
 
   /*
     One transaction-table read after the write.
@@ -916,7 +940,7 @@ function addCashWithdrawal_(data) {
   if (nextRow > maxRows) {
     sheet.insertRowsAfter(maxRows, Math.max(100, nextRow - maxRows));
   }
-  sheet.getRange(nextRow, 1, 1, 12).setValues([[
+  spendWriteRow_(sheet, nextRow, [
     sheetDateValue_(date),
     amount,
     currency,
@@ -929,7 +953,7 @@ function addCashWithdrawal_(data) {
     note,
     new Date().toISOString(),
     entryId
-  ]]);
+  ], [3,9,10,12]);
 
   return {
     ok: true,
@@ -1167,12 +1191,31 @@ function getDashboard_(
   };
 }
 
+// Same signed local amounts as the Setup cash summary. One read for all currencies.
+function cashExtras_() {
+  const sheet = getSpreadsheet_().getSheetByName(STAYS_SHEET_NAME);
+  const rows = sheet.getRange(17,9,Math.max(1,sheet.getLastRow()-16),10).getValues();
+  const header = rows[0];
+  if (header[0] !== 'Status' || header[7] !== 'Paid with' ||
+      header[8] !== 'Cash amount (local)' || header[9] !== 'Cash currency') {
+    throw new Error('Stays cash columns changed. Check the Extras schema.');
+  }
+  const totals = Object.create(null);
+  for (const row of rows.slice(1)) {
+    if (String(row[0]).toLowerCase() !== 'actual' || String(row[7]).toLowerCase() !== 'cash') continue;
+    const code = String(row[9] || '').trim().toUpperCase();
+    if (code && typeof row[8] === 'number') totals[code] = (totals[code] || 0) + row[8];
+  }
+  return totals;
+}
+
 function getCashState_(
   currency,
   limit,
   providedTxRows,
   localToday,
-  providedCashRows
+  providedCashRows,
+  providedExtras
 ) {
   if (!currency) {
     return {
@@ -1340,7 +1383,7 @@ function getCashState_(
     }
   }
 
-  let cashSpent = 0;
+  let cashSpent = (providedExtras || cashExtras_())[currency] || 0;
 
   let txRows =
     providedTxRows;
@@ -3437,9 +3480,7 @@ function getSpreadsheetTimeZone_() {
       getSpreadsheet_();
 
     SPREADSHEET_TIME_ZONE_CACHE_ =
-      ss.getSpreadsheetTimeZone() ||
-      Session.getScriptTimeZone() ||
-      'UTC';
+      String(ss.getSpreadsheetTimeZone() || '').trim() || 'Asia/Bangkok';
   }
 
   return (

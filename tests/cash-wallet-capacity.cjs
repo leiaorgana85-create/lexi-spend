@@ -21,6 +21,7 @@ function cashFixture() {
     getRange(r, c, h=1, w=1) {
       assert.ok(r >= 1 && r+h-1 <= capacity, 'Range exceeds grid capacity');
       return {
+        setNumberFormat(){},getFormulas:()=>[Array(w).fill('')],
         getValues() {
           return rows.slice(r-2, r-2+h).map(row => row.slice(c-1, c-1+w));
         },
@@ -64,6 +65,8 @@ const shared = {
     SUPPORTED_WALLET_CURRENCIES:['THB'],
     validateCashSchema_(){},getCashSheet_:()=>f.sheet};
   vm.createContext(context);
+  const core=fs.readFileSync(path.join(__dirname,'../apps-script-code.gs'),'utf8');
+  vm.runInContext(core.slice(core.indexOf('function spendWriteRow_'),core.indexOf('function logExpense_')),context);
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../apps-script-v2-api.gs'),'utf8'),context);
   assert.equal(f.sheet.getLastRow(),969);
   const result=context.v2AddCashWithdrawal_(data);

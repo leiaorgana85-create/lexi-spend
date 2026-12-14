@@ -473,7 +473,7 @@
     renderCalendarPeriod();
     setLedgerButtons(state.busy);
     setText('settingsBackendVersion', state.app.appVersion || '—');
-    setText('settingsFrontendVersion', document.documentElement?.dataset?.appVersion || 'v1.22');
+    setText('settingsFrontendVersion', document.documentElement?.dataset?.appVersion || 'v1.23');
     renderOutboxStatus();
     if (persist) saveJson(APP_STATE_CACHE_KEY, { savedAt:Date.now(), confirmedAt:state.lastConfirmedAt, app:state.app });
   }
@@ -729,18 +729,24 @@
     const file = input?.files?.[0] || null;
     if (!file) return;
     if (navigator.onLine === false) { setReceiptStatus('Receipt upload needs a connection. Keep the photo and upload online.', true); return; }
-    const receiptId = uuid();
+
     try {
       $('receiptButton').disabled = true;
       setReceiptStatus('Preparing receipt…');
       const dataUrl = await receiptDataUrl(file);
+      // Reuse only an unacknowledged upload of these exact bytes, including across midnight.
+      const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(dataUrl));
+      const key = 'lexiSpendV2Receipt:' + Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2,'0')).join('');
+      const pending = readJson(key) || { id:uuid(), date:localIsoDate() };
+      localStorage.setItem(key, JSON.stringify(pending));
       setReceiptStatus('Saving receipt to Drive…');
       await retryWrite('uploadReceipt', [{
-        entryId: receiptId,
+        entryId: pending.id,
         dataUrl,
-        date: localIsoDate(),
+        date: pending.date,
         label: 'receipt'
       }]);
+      localStorage.removeItem(key);
       setReceiptStatus('Receipt saved to Drive');
     } catch (error) {
       setReceiptStatus(error?.message || 'Could not save receipt.', true);
@@ -846,8 +852,24 @@
     return String(id || '').trim() ? '' : 'Missing entry ID; retained for review.';
   }
 
+  function showReceiptWarning(message) {
+    setStatus('expenseStatus', message, true);
+    // Queued deletes can finish while a different tab is selected.
+    window.alert(message);
+  }
+
   function rowSpecificError(error) {
-    return /missing or invalid entry id|different (expense|withdrawal) data|invalid (amount|date|currency|category|actual usd)|amount must be|merchant is required|payment method must be/i.test(String(error?.message || ''));
+    const message = String(error?.message || '').trim().replace(/^Error:\s*/i,'').replace(/\.$/,'').toLowerCase();
+    return [
+      'invalid entry id','missing or invalid entry id','invalid amount','invalid date',
+      'invalid currency','invalid category','invalid actual usd','merchant is required',
+      'category is required','currency is required','payment method must be cash or card',
+      'withdrawal amount must be greater than zero','atm fee cannot be negative',
+      'exact bank usd debit must be greater than zero or left blank',
+      'entry id already exists with different expense data',
+      'entry id already exists with different cash data',
+      'entry id already exists with different withdrawal data'
+    ].includes(message);
   }
 
   function flushOutbox(retryBlocked = false) {
@@ -874,7 +896,8 @@
             continue;
           }
           try {
-            await SpendApi.call(entry.name, entry.params, { timeoutMs:25000 });
+            const result = await SpendApi.call(entry.name, entry.params, { timeoutMs:25000 });
+            if (result?.receiptCleanupWarning) showReceiptWarning(result.receiptCleanupWarning);
             acknowledged = true;
             const latest = readOutbox();
             if (latest[id]?.token === entry.token) { delete latest[id]; writeOutbox(latest); }
@@ -1014,7 +1037,8 @@
         renderApp({ persist:true });
       }
       if (!applyCalendarExpenseDelete(tx)) refreshCalendarMonthInBackgroundForDate(tx.date);
-      setStatus('expenseStatus', 'Deleted');
+      if (result.receiptCleanupWarning) showReceiptWarning(result.receiptCleanupWarning);
+      else setStatus('expenseStatus', 'Deleted');
     } catch (error) { setStatus('expenseStatus', error?.message || 'Could not delete.', true); }
     finally { finishLedgerWrite(); }
   }
@@ -1027,7 +1051,7 @@
     if (!currency || !Number.isFinite(amount) || amount < 0 || !current) return false;
 
     const next = { ...current };
-    next.cashSpent = Math.max(0, Number(current.cashSpent || 0) - amount);
+    next.cashSpent = Number(current.cashSpent || 0) - amount;
     next.balance = Number(next.withdrawals || 0) - next.cashSpent;
     state.app.cashWallets[currency] = next;
     if (state.app.cash?.currency === currency) state.app.cash = next;
