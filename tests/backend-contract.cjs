@@ -130,7 +130,9 @@ addFile('cyclic',[loop]);
 addFile('denied',[{getId:()=> 'denied-folder',getParents:()=>{throw new Error('Permission denied');}}]);
 addFile('trash-error',[month]).setTrashed=()=>{throw new Error('Trash failed');};
 let fileReads=0;
+const warnings=new Map();
 const receiptContext={
+  CacheService:{getScriptCache:()=>({get:k=>warnings.get(k),put:(k,v)=>warnings.set(k,v),remove:k=>warnings.delete(k)})},
   console,
   PropertiesService:{getScriptProperties:()=>({getProperty:key=>key==='LEXI_SPEND_API_CODE_SHA256'?hash(expectedCode):configuredRoot})},
   Utilities:securityContext.Utilities,
@@ -180,6 +182,7 @@ const blocked=deleteFixture('outside');
 assert.equal(blocked.ok,true);
 assert.equal(blocked.receiptDeleted,false);
 assert.match(blocked.receiptCleanupWarning,/cleanup needs review/);
+assert.match(receiptContext.bridgeExecuteV2(expectedCode,'deleteExpense',['fixture123','2031-05-24']).receiptCleanupWarning,/cleanup needs review/);
 assert.equal(deleteFixture('unknown').receiptDeleted,false);
 assert.equal(deleteFixture('').ok,true);
 assert.equal(ledgerDeletes,4);
@@ -281,3 +284,38 @@ for(const router of ['bridgeExecute','bridgeExecuteV2']){
     assert.throws(()=>securityContext[router](expectedCode,name,[]),/Unsupported/);
 }
 console.log('PASS editor-visible owner-only health entry points, blank/mismatched identity rejection, legacy trigger migration, RPC exclusion.');
+// Simulate the literal and formula semantics at the Sheet boundary.
+for(const value of ['=1+1',"'original",'12/25','1.5','+1','-1','@x']){
+  const formats=[],saved=[];
+  const target={getRange(r,c,h,w){assert.equal(r,42);assert.equal(h,1);return {
+    setNumberFormat(fmt){assert.equal(fmt,'@');formats.push(c)},
+    setValues([row]){assert.deepEqual(formats,[2,10]);assert(!row[1].startsWith('='));saved.push(...row.map((v,i)=>formats.includes(i+1)?v.replace(/^'/,''):v))},
+    getValues(){return [saved.slice(c-1,c-1+w)]},getFormulas(){return [Array(w).fill('')]}
+  }}};
+  const sample=[new Date(),value,'category','Cash',10,'USD',1,'=ROUND(10,2)','',value];
+  context.spendWriteRow_(target,42,sample,[2,10]);assert.deepEqual(saved,sample);
+}
+let locked=false,created=0;
+const file={getId:()=>'fixture',getUrl:()=>'fixture',getName:()=>'receipt'};
+const directory={getFoldersByName(){assert(locked);return iterator([directory])},getFilesByName(){assert(locked);return iterator(created?[file]:[])},createFile(){assert(locked);created++;return file}};
+receiptContext.DriveApp.getFolderById=()=>directory;
+receiptContext.Utilities.base64Decode=()=>[1];receiptContext.Utilities.newBlob=()=>({});
+receiptContext.LockService.getScriptLock=()=>({waitLock(){assert(!locked);locked=true},releaseLock(){locked=false}});
+const capture={entryId:'receipt-test',date:'2030-01-01',dataUrl:'data:image/jpeg;base64,AQ=='};
+assert.equal(receiptContext.v2UploadReceipt_(capture).deduped,false);
+assert.equal(receiptContext.v2UploadReceipt_(capture).deduped,true);
+assert.equal(created,1);assert.equal(locked,false);
+console.log('PASS literal text, receipt critical section and retry');
+{
+  const original=context.SpreadsheetApp;
+  context.SpreadsheetApp={newRichTextValue:()=>({setText:v=>({build:()=>v})})};
+  let stored;
+  const sheet={getRange:(r,c)=>({setNumberFormat(){},setValues:([a])=>{stored=a.slice()},
+    getValues:()=>[stored.slice(c-1)],getFormulas:()=>[['']],getFormula:()=>'',
+    setRichTextValue:v=>{stored[c-1]=v},getValue:()=>stored[c-1]})};
+  for(const literal of ['=1+1',"'test"]){
+    context.spendWriteRow_(sheet,2,[1,literal,3],[2]);
+    assert.deepEqual([...stored],[1,literal,3]);
+  }
+  context.SpreadsheetApp=original;
+}

@@ -68,3 +68,19 @@ assert.equal(date.toISOString(),'2026-11-11T17:00:00.000Z');
 assert.equal(c.normalizeDateCell_(date),'2026-11-12');
 assert.deepEqual(opened,[ledgerId]);
 console.log('PASS canonical migration: manifest, sheet ID, GTQ, legacy categories, budget totals, native dates, monthly ATM-fee separation');
+// Exercise signed Extras, category separation and blank spreadsheet time zone.
+const extra=(status,payment,amount,currency)=>[status,'','','','','','',payment,amount,currency];
+const extraRows=[extra('Status','Paid with','Cash amount (local)','Cash currency'),
+  extra('Actual','Cash',80,'THB'),extra('Actual','Cash',-10,'THB'),
+  extra('Actual','Card',30,'THB'),extra('Estimate','Cash',90,'THB'),extra('Actual','Cash',15,'GTQ')];
+const stays=fakeSheet({'17,9,6,10':extraRows},21);
+const original=sheet.getSheetByName;sheet.getSheetByName=n=>n==='Stays'?stays:original(n);
+const wallets=c.cashExtras_();
+assert.equal(wallets.THB,70);assert.equal(wallets.GTQ,15);
+const openedWallet=c.getCashState_('THB',5,[['','','','Cash',5,'THB']],'2026-11-12',cash,wallets);
+assert.equal(openedWallet.balance,4925);assert.equal(openedWallet.cashSpent,75);
+sheet.getSpreadsheetTimeZone=()=>'';vm.runInContext('SPREADSHEET_TIME_ZONE_CACHE_=null',c);
+assert.equal(c.getSpreadsheetTimeZone_(),'Asia/Bangkok');
+assert.equal(c.normalizeDateCell_(c.sheetDateValue_('2030-03-10')),'2030-03-10');
+assert.equal(c.normalizeDateCell_(c.sheetDateValue_('2030-11-03')),'2030-11-03');
+console.log('PASS cash Extras, refunds, isolated currencies and blank timezone');

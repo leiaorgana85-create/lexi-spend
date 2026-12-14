@@ -7,7 +7,7 @@ const sheet={getLastRow:()=>rows.length+1,getMaxRows:()=>capacity,
  insertRowsAfter(row,count){assert.equal(row,capacity);assert.ok(count>=1);capacity+=count;capacityExpansions++;},
  setColumnWidth(){},getRange(r,c,n=1,w=1){assert.ok(r+n-1<=capacity, 'Range exceeds grid capacity');return {
  getValue:()=>header,setValue(v){header=v;return this;},setNote(){return this;},setNumberFormat(){return this;},setBackground(){return this;},
- setFormulas(){},getValues:()=>rows.slice(r-2,r-2+n).map(row=>row.slice(c-1,c-1+w)),
+ getFormulas:()=>[Array(w).fill('')],setFormulas(){},getValues:()=>rows.slice(r-2,r-2+n).map(row=>row.slice(c-1,c-1+w)),
  setValues(values){values.forEach((row,i)=>{rows[r-2+i]=row.slice();});},
  createTextFinder(id){return {matchEntireCell(){return this;},findNext(){const i=rows.findIndex(row=>row[12]===id);return i<0?null:{getRow:()=>i+2};}};}
  };}};
@@ -22,7 +22,10 @@ const context={Number,String,Math,Array,Set,Date,console,
  SpreadsheetApp:{flush(){rows.forEach(row=>{if(typeof row[7]==='string'&&row[7].startsWith('='))row[7]=row[15]===''?money(row[4]*row[6]):money(row[15]);});}},
  getSpendingSummary_:(today,rs)=>({weeklyTotal:money(rs.reduce((sum,row)=>sum+row[7],0))}),
  getCashState_:()=>({balance:100}),getAppState_:()=>({recent:[]})
-};vm.createContext(context);vm.runInContext(fs.readFileSync(require('path').join(__dirname,'../apps-script-v2-api.gs'),'utf8'),context);
+};vm.createContext(context);
+const core=fs.readFileSync(require('path').join(__dirname,'../apps-script-code.gs'),'utf8');
+vm.runInContext(core.slice(core.indexOf('function spendWriteRow_'),core.indexOf('function logExpense_')),context);
+vm.runInContext(fs.readFileSync(require('path').join(__dirname,'../apps-script-v2-api.gs'),'utf8'),context);
 function payload(id,actualUsd){return {entryId:id,date:'2026-10-24',merchant:'Fixture',category:'Food',paymentMethod:'Card',amount:100,currency:'THB',actualUsd};}
 for(const [id,value,expected] of [['blank001','',3],['actual01',2.8,2.8],['zero0001',0,0]]){
  const result=context.v2LogExpense_(payload(id,value));assert.equal(result.usdAmount,expected);assert.equal(rows.at(-1)[15],value);assert.equal(rows.at(-1)[7],expected);
@@ -90,6 +93,7 @@ const legacySheet={
  getLastRow:()=>legacyRows.length+1,getMaxRows:()=>legacyCapacity,
  insertRowsAfter(row,count){assert.equal(row,legacyCapacity);legacyCapacity+=count;legacyGrows++;},
  getRange(row,col,height,width){assert.ok(row+height-1<=legacyCapacity,'Legacy range exceeds grid capacity');return {
+   setNumberFormat(){},getFormulas:()=>[Array(width).fill('')],
    setValues(values){for(const v of values)legacyRows.push(v);},
    getValues(){return legacyRows.slice(row-2,row-2+height).map(v=>v.slice(col-1,col-1+width));}
  }; }

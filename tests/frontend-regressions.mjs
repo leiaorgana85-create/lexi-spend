@@ -963,6 +963,24 @@ await check('invalid queued actions are retained for review while valid purchase
   await h.a.flushOutbox();assert.equal(h.calls.filter(x=>x[0]==='logExpense').length,1);
   assert.match(h.$('pendingDetails').textContent,/need review/);
 });
+for(const message of ['Invalid Entry ID.','Error: Entry ID already exists with different cash data.',
+  'ATM fee cannot be negative.','Category is required.','Exact bank USD debit must be greater than zero or left blank.',
+  'NOT_CONNECTED','Setup app categories are missing.','Network timed out','Invalid Lexi Spend API code.']) {
+  await check('queued entry classification: '+message,async()=>{
+    const entries=Object.fromEntries([1,2].map(i=>['id'+i,{name:'logExpense',params:[{entryId:'fixture0'+i,date:'2030-01-15'}],token:'t'+i}]));
+    const h=harness({savedOutbox:JSON.stringify(entries)});h.a.bind();
+    h.setHandler(async(name,args)=>{if(name==='getAppState')return clone(h.f);if(args[0].entryId==='fixture01')throw Error(message);return {ok:true}});
+    await h.a.flushOutbox();
+    const result=h.a.readOutbox(),shared=/NOT_CONNECTED|Setup|Network|Lexi Spend/.test(message);
+    assert.ok(result.id1);assert.equal(!!result.id1.blocked,!shared);assert.equal(!!result.id2,shared);
+  });
+}
+await check('receipt cleanup warning is visible during queued sync',async()=>{
+  const h=harness({savedOutbox:JSON.stringify({a:{name:'deleteExpense',params:['fixture01'],token:'x'}})});
+  let warning='';h.w.alert=x=>{warning=x};h.a.bind();
+  h.setHandler(async name=>name==='deleteExpense'?{ok:true,receiptCleanupWarning:'review'}:clone(h.f));
+  await h.a.flushOutbox();assert.equal(warning,'review');assert.deepEqual(clone(h.a.readOutbox()),{});
+});
 await check('server row errors do not block independent entries; manual retry retains the exact original payload',async()=>{
   const entries=Object.fromEntries([1,2].map(i=>[`logExpense:row0000${i}`,{name:'logExpense',params:[{entryId:`row0000${i}`,date:'2030-01-15',amount:i}],token:`t${i}`} ]));
   const h=harness({savedOutbox:JSON.stringify(entries)});h.a.bind();
