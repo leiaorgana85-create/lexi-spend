@@ -95,12 +95,15 @@ assert.throws(()=>securityContext.authGoogleBootstrap('','',''),/missing/);
 assert.equal(securityContext.doGet().name,'Bridge');
 assert.equal(securityCalls.length,2,'Only the two authorized requests may invoke the stub');
 const weeklyStay={name:'Fixture',start:'2031-04-24',end:'2031-06-23',status:'active'};
-const weeklyRows=[['2031-05-23','Fixture','Food','Card',99,'USD',1,99],['2031-05-24','Fixture','Food','Card',12,'USD',1,12]];
+const weeklyRows=[['2031-05-23','Fixture','Food','Card',99,'USD',1,99],['2031-05-24','Fixture','Food','Card',12,'USD',1,12],['2031-05-25','Fixture','Food','Card',500,'USD',1,500]];
 const week= context.getSpendingSummary_('2031-05-24',weeklyRows,weeklyStay);
-assert.equal(week.weekStart,'2031-05-24');
-assert.equal(week.weekEnd,'2031-05-30');
-assert.equal(week.weeklyTotal,12);
-console.log('PASS authenticated entry points, rejection and stay-month week isolation');
+assert.equal(week.weekStart,'2031-05-22');
+assert.equal(week.weekEnd,'2031-05-28');
+assert.equal(week.weeklyTotal,111,'cross stay-month boundary and exclude future rows');
+assert.equal(context.getSpendingSummary_('2031-05-23',weeklyRows,weeklyStay).weeklyTotal,99);
+assert.equal(context.getSpendingSummary_('2031-05-29',weeklyRows,weeklyStay).weeklyTotal,0);
+assert.equal(context.getSpendingSummary_('2031-06-23',[],weeklyStay).weekEnd,'2031-06-23');
+console.log('PASS authenticated entry points, rejection and stay-anchored weeks');
 
 // Receipt deletion: exercise real RPC routes and the real shared ancestry guard.
 // All Drive and ledger operations below are isolated synthetic service fixtures.

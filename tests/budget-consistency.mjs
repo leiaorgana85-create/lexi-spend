@@ -16,6 +16,8 @@ function appState() {
     summary: {
       weekStart:'2030-01-01',
       weekEnd:'2030-01-07',
+      stayStart:'2030-01-01',
+      stayEnd:'2030-12-31',
       periodStart:'2030-01-01',
       periodEnd:'2030-01-31',
       weeklyTotal:999,
@@ -121,30 +123,32 @@ function apiHarness(activeView) {
   w.close();
 }
 
-// Older deployed backend supplies stay-anchored Apr 21–27; corrected period
-// starts Apr 24. Use only the transactions in the corrected week.
+// Older deployed backend resets at the stay-month boundary. Correct the week
+// using the original stay start, including the prior month's spending.
 {
   const {w,messages,reply} = apiHarness('budget');
-  const pending = w.SpendApi.call('getAppState',['2031-04-26','THB']);
+  const pending = w.SpendApi.call('getAppState',['2031-05-24','THB']);
   await turn();
   const stale = appState();
   Object.assign(stale.summary, {
-    periodStart:'2031-04-24',periodEnd:'2031-05-23',
-    weekStart:'2031-04-21',weekEnd:'2031-04-27',weeklyTotal:125
+    stayStart:'2031-04-24',stayEnd:'2031-06-23',
+    periodStart:'2031-05-24',periodEnd:'2031-06-23',
+    weekStart:'2031-05-24',weekEnd:'2031-05-30',weeklyTotal:125
   });
   reply({type:'lexi-spend-result',id:messages[0].id,ok:true,result:stale});
   await turn();
   assert.equal(messages.length,2);
-  assert.equal(messages[1].parameters[0],'2031-04');
+  assert.equal(messages[1].parameters[0],'2031-05');
   reply({type:'lexi-spend-result',id:messages[1].id,ok:true,result:{days:{
-    '2031-04-23':{transactions:[{category:'Food',usdAmount:100}]},
-    '2031-04-24':{transactions:[{category:'Food',usdAmount:25}]},
-    '2031-05-01':{transactions:[{category:'Food',usdAmount:10}]}
+    '2031-05-21':{transactions:[{category:'Food',usdAmount:100}]},
+    '2031-05-23':{transactions:[{category:'Food',usdAmount:25}]},
+    '2031-05-24':{transactions:[{category:'Food',usdAmount:10}]},
+    '2031-05-25':{transactions:[{category:'Food',usdAmount:500}]}
   }}});
   const result=await pending;
-  assert.equal(result.summary.weekStart,'2031-04-24');
-  assert.equal(result.summary.weekEnd,'2031-04-30');
-  assert.equal(result.summary.weeklyTotal,25);
+  assert.equal(result.summary.weekStart,'2031-05-22');
+  assert.equal(result.summary.weekEnd,'2031-05-28');
+  assert.equal(result.summary.weeklyTotal,35);
   assert.equal(result.summary.budgetTotal,stale.summary.budgetTotal);
   w.close();
 }
@@ -153,13 +157,13 @@ function apiHarness(activeView) {
   const pending=w.SpendApi.call('getAppState',['2031-05-23','THB']);
   await turn();
   const stale=appState();
-  Object.assign(stale.summary,{periodStart:'2031-04-24',periodEnd:'2031-05-23',weekStart:'2031-05-19',weekEnd:'2031-05-25'});
+  Object.assign(stale.summary,{stayStart:'2031-04-24',stayEnd:'2031-06-23',periodStart:'2031-04-24',periodEnd:'2031-05-23',weekStart:'2031-05-19',weekEnd:'2031-05-25'});
   reply({type:'lexi-spend-result',id:messages[0].id,ok:true,result:stale});
   await turn();
   reply({type:'lexi-spend-result',id:messages[1].id,ok:false,error:'Calendar unavailable'});
   const result=await pending;
   assert.equal(result.summary.weekStart,'2031-05-22');
-  assert.equal(result.summary.weekEnd,'2031-05-23');
+  assert.equal(result.summary.weekEnd,'2031-05-28');
   assert.equal(result.summary.weeklyTotal,null,'never reuse an old week total on calendar failure');
   w.close();
 }
@@ -174,7 +178,7 @@ function apiHarness(activeView) {
   let refreshes = 0;
   w.document.getElementById('refreshAppButton').addEventListener('click', () => refreshes++);
   w.eval(releaseSource);
-  assert.equal(w.document.getElementById('settingsFrontendVersion').textContent,'v1.23');
+  assert.equal(w.document.getElementById('settingsFrontendVersion').textContent,'v1.24');
   w.document.querySelector('[data-view="budget"]').click();
   await new Promise(resolve => w.setTimeout(resolve,1));
   assert.equal(refreshes,0,'opening Budget is cached-only');
@@ -186,4 +190,4 @@ function apiHarness(activeView) {
   w.close();
 }
 
-console.log('PASS Budget consistency: scoped refresh, budget-only weekly total, Shopping alias and v1.23 label.');
+console.log('PASS Budget consistency: scoped refresh, budget-only weekly total, Shopping alias and v1.24 label.');

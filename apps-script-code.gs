@@ -1622,12 +1622,12 @@ function getSpendingSummary_(
       stayEnd
     );
 
-  // Weekly blocks reset at each stay-month and cannot cross its end.
+  // Weekly blocks are anchored to the stay, not its monthly budget periods.
   const week =
     getStayWeek_(
       current,
-      period.start,
-      period.end
+      stayStart,
+      stayEnd
     );
 
   const periodDays =
@@ -1784,6 +1784,7 @@ function getSpendingSummary_(
           week.start &&
         date <=
           week.end &&
+        date <= current &&
         category &&
         categories[
           category
