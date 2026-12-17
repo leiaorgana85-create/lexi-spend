@@ -473,7 +473,7 @@
     renderCalendarPeriod();
     setLedgerButtons(state.busy);
     setText('settingsBackendVersion', state.app.appVersion || '—');
-    setText('settingsFrontendVersion', document.documentElement?.dataset?.appVersion || 'v1.23');
+    setText('settingsFrontendVersion', document.documentElement?.dataset?.appVersion || 'v1.24');
     renderOutboxStatus();
     if (persist) saveJson(APP_STATE_CACHE_KEY, { savedAt:Date.now(), confirmedAt:state.lastConfirmedAt, app:state.app });
   }

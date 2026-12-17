@@ -316,8 +316,8 @@
     return document.body?.dataset?.activeView === 'budget';
   }
 
-  // Use the backend's authoritative stay-month and the same UTC day
-  // arithmetic as Code.gs. Never use a previous stay-month's week.
+  // Anchor to the authoritative stay start, with UTC arithmetic on local date keys.
+  // A week may cross a stay-month boundary, but not the stay end.
   function budgetWeekForDate(summary, today) {
     const parse = value => {
       const key = String(value || '');
@@ -325,10 +325,10 @@
       const ms = Date.parse(key + 'T00:00:00Z');
       return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === key ? ms : NaN;
     };
-    const start = parse(summary?.periodStart);
-    const end = parse(summary?.periodEnd);
+    const start = parse(summary?.stayStart);
+    const end = summary?.stayEnd ? parse(summary.stayEnd) : Infinity;
     const day = parse(today);
-    if (![start, end, day].every(Number.isFinite) || end < start) return null;
+    if (![start, day].every(Number.isFinite) || Number.isNaN(end) || end < start) return null;
     const current = Math.min(end, Math.max(start, day));
     const block = Math.floor((current - start) / (7 * 86400000));
     const first = start + block * 7 * 86400000;
@@ -345,7 +345,7 @@
     return parameters?.[0];
   }
 
-  async function reconcileWeeklyBudgetSummary(summary, options = {}) {
+  async function reconcileWeeklyBudgetSummary(summary, options = {}, today) {
     if (!summary?.weekStart || !summary?.weekEnd) return summary;
 
     const budgetedCategories = new Set(
@@ -368,7 +368,7 @@
     for (const calendar of calendars) {
       if (!calendar?.days || typeof calendar.days !== 'object') throw new Error('Calendar data unavailable.');
       for (const [date, day] of Object.entries(calendar.days)) {
-        if (date < summary.weekStart || date > summary.weekEnd) continue;
+        if (date < summary.weekStart || date > summary.weekEnd || (today && date > today)) continue;
         for (const transaction of (Array.isArray(day?.transactions) ? day.transactions : [])) {
           if (!budgetedCategories.has(budgetCategoryKey(transaction?.category))) continue;
           weeklyTotal += Number(transaction?.usdAmount || 0);
@@ -387,13 +387,14 @@
       return result;
     }
     const original = result.summary;
-    const expected = budgetWeekForDate(original, budgetRequestDate(functionName, parameters));
+    const today = budgetRequestDate(functionName, parameters);
+    const expected = budgetWeekForDate(original, today);
     const mismatch = Boolean(expected && (original.weekStart !== expected.weekStart || original.weekEnd !== expected.weekEnd));
     const summary = mismatch ? { ...original, ...expected, weeklyTotal:null } : original;
     try {
       return {
         ...result,
-        summary: await reconcileWeeklyBudgetSummary(summary, options)
+        summary: await reconcileWeeklyBudgetSummary(summary, options, today)
       };
     } catch (_) {
       // Preserve successful ledger reads/writes. A total for the wrong date
